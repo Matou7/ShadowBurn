@@ -1,69 +1,193 @@
 // lib/services/auth_recovery_service.dart
 
-import 'dart:convert';
+import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
+
+class FirebaseLicenseRestoreResult {
+  final bool success;
+  final String? licenseKey;
+  final String message;
+
+  const FirebaseLicenseRestoreResult({
+    required this.success,
+    this.licenseKey,
+    required this.message,
+  });
+}
 
 class AuthRecoveryService {
-  static const String _verifyHwUrl = "https://shadowburn-webhook.onrender.com/api/verify-hardware";
-  static const String _verifySecureUrl = "https://shadowburn-webhook.onrender.com/api/verify-secure";
+  static const List<String> _cardLast4CandidateFields = <String>[
+    'card_last4',
+    'cardLast4',
+    'last4',
+    'card_last_4',
+    'payment_last4',
+    'stripe_last4',
+  ];
 
-  /// 1. Vérification directe par empreinte matérielle (même appareil)
-  static Future<String?> fetchKeyForHardware(String hardwareId) async {
-    final cleanHw = hardwareId.trim();
-    if (cleanHw.isEmpty) return null;
-
-    try {
-      final response = await http.post(
-        Uri.parse(_verifyHwUrl),
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode({"hardware_id": cleanHw}),
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        return data['key'] as String?;
-      }
-      return null;
-    } catch (e) {
-      debugPrint("[HARDWARE_RECOVER_EXCEPTION] $e");
-      return null;
+  static String normalizeDigits4(String raw) {
+    final digitsOnly = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digitsOnly.length >= 4) {
+      return digitsOnly.substring(digitsOnly.length - 4);
     }
+    return digitsOnly;
   }
 
-  /// 2. Transfert sécurisé par double preuve
-  static Future<String?> recoverKeySecurely({
-    required String email,
-    required String proof,
-    required String newHardwareId,
+  static String _extractCardLast4FromDoc(Map<String, dynamic> data) {
+    for (final field in _cardLast4CandidateFields) {
+      final dynamic val = data[field];
+      if (val != null) {
+        final normalized = normalizeDigits4(val.toString().trim());
+        if (normalized.length == 4) {
+          return normalized;
+        }
+      }
+    }
+    return '';
+  }
+
+  /// Restaure et lie une licence Pro existante directement via Cloud Firestore,
+  /// en vérifiant les 4 derniers chiffres de la carte enregistrés sur la licence.
+  static Future<FirebaseLicenseRestoreResult> restoreLicenseFromFirebase({
+    required String licenseKey,
+    required String cardLast4,
+    required String hardwareId,
+    String userName = '',
   }) async {
-    final cleanEmail = email.trim().toLowerCase();
-    final cleanProof = proof.trim().toUpperCase();
-    if (cleanEmail.isEmpty || cleanProof.isEmpty) return null;
+    final String cleanKey = licenseKey.trim().toUpperCase();
+    final String cleanLast4 = normalizeDigits4(cardLast4);
+    final String cleanHw = hardwareId.trim();
+
+    if (cleanKey.isEmpty || cleanKey.length < 4) {
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Clé Pro invalide ou manquante.",
+      );
+    }
+
+    if (cleanLast4.length != 4) {
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Entrez les 4 derniers chiffres de la carte.",
+      );
+    }
+
+    if (cleanHw.isEmpty || cleanHw == 'UNKNOWN_HARDWARE_ID') {
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Identifiant d'appareil indisponible.",
+      );
+    }
 
     try {
-      final response = await http.post(
-        Uri.parse(_verifySecureUrl),
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode({
-          "email": cleanEmail,
-          "proof": cleanProof,
-          "hardware_id": newHardwareId.trim(),
-        }),
-      );
+      final colRef = FirebaseFirestore.instance.collection('pro_licenses');
+      final docRef = colRef.doc(cleanKey);
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        return data['key'] as String?;
+      final DocumentSnapshot> initialSnap =
+          await docRef.get().timeout(const Duration(seconds: 7));
+
+      if (!initialSnap.exists || initialSnap.data() == null) {
+        return const FirebaseLicenseRestoreResult(
+          success: false,
+          message: "Licence introuvable dans Firebase.",
+        );
       }
-      return null;
+
+      final Map<String, dynamic> initialData = initialSnap.data()!;
+      if (initialData['revoked'] == true || initialData['active'] == false) {
+        return const FirebaseLicenseRestoreResult(
+          success: false,
+          message: "Cette licence est révoquée ou inactive.",
+        );
+      }
+
+      final String storedLast4 = _extractCardLast4FromDoc(initialData);
+      if (storedLast4.isEmpty) {
+        return const FirebaseLicenseRestoreResult(
+          success: false,
+          message:
+              "Aucun numéro de carte (4 derniers chiffres) n'est associé à cette licence dans Firebase.",
+        );
+      }
+
+      if (storedLast4 != cleanLast4) {
+        return const FirebaseLicenseRestoreResult(
+          success: false,
+          message:
+              "Les 4 derniers chiffres de la carte ne correspondent pas à cette licence.",
+        );
+      }
+
+      await FirebaseFirestore.instance.runTransaction((transaction) async {
+        final DocumentSnapshot> txSnap =
+            await transaction.get(docRef);
+        if (!txSnap.exists || txSnap.data() == null) {
+          throw StateError("Licence introuvable.");
+        }
+
+        final Map<String, dynamic> txData = txSnap.data()!;
+        if (txData['revoked'] == true || txData['active'] == false) {
+          throw StateError("Licence révoquée ou inactive.");
+        }
+
+        final String txStoredLast4 = _extractCardLast4FromDoc(txData);
+        if (txStoredLast4.isEmpty || txStoredLast4 != cleanLast4) {
+          throw StateError("Vérification des 4 derniers chiffres refusée.");
+        }
+
+        final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        final Map<String, dynamic> updates = <String, dynamic>{
+          'used': true,
+          'active': true,
+          'revoked': false,
+          'hardware_id': cleanHw,
+          'used_by': cleanHw,
+          'restored_at_ms': nowMs,
+          'last_verified_ms': nowMs,
+          'used_at': txData['used_at'] ?? FieldValue.serverTimestamp(),
+          'activated_at_ms': txData['activated_at_ms'] ?? nowMs,
+        };
+
+        if (userName.trim().isNotEmpty) {
+          updates['user_name'] = userName.trim();
+        }
+
+        transaction.update(docRef, updates);
+      }).timeout(const Duration(seconds: 8));
+
+      final String resolvedKey =
+          (initialData['key']?.toString().trim().isNotEmpty == true)
+              ? initialData['key'].toString().trim().toUpperCase()
+              : cleanKey;
+
+      return FirebaseLicenseRestoreResult(
+        success: true,
+        licenseKey: resolvedKey,
+        message: "Licence Pro restaurée et liée à cet appareil.",
+      );
+    } on TimeoutException {
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Délai dépassé lors de la connexion à Firebase.",
+      );
+    } on FirebaseException catch (e) {
+      debugPrint("[FIREBASE_RESTORE] ${e.code}: ${e.message}");
+      return FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Erreur Firebase (${e.code}). Vérifiez votre connexion.",
+      );
+    } on StateError catch (e) {
+      return FirebaseLicenseRestoreResult(
+        success: false,
+        message: e.message.toString(),
+      );
     } catch (e) {
-      debugPrint("[SECURE_RECOVER_EXCEPTION] $e");
-      return null;
+      debugPrint("[FIREBASE_RESTORE_EXCEPTION] $e");
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Impossible de restaurer la licence pour le moment.",
+      );
     }
   }
-
-  static Future<String?> fetchKeyForEmail(String email) async => null;
-  static Future<bool> sendOfficialRecoveryEmail(String email) async => true;
-  static Future<bool> restoreProStatusLocally(String email) async => true;
 }
