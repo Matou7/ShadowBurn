@@ -39,7 +39,6 @@ class StorageService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(keyGodModeSave, jsonEncode(data));
-      await prefs.reload();
     } catch (e) {
       dlog("Erreur saveGodMode : $e");
     }
@@ -61,7 +60,6 @@ class StorageService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(keyGodModeSave);
-      await prefs.reload();
     } catch (e) {
       dlog("Erreur deleteGodModeSave : $e");
     }
@@ -71,7 +69,6 @@ class StorageService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(keySandboxVolatile, isVolatile);
-      await prefs.reload();
     } catch (e) {
       dlog("Erreur writeSandboxVolatileState : $e");
     }
@@ -93,9 +90,10 @@ class StorageService {
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final int safeGoal = squatsGoal > 0 ? squatsGoal : 100;
       await prefs.setBool(keyPenaltyActive, active);
       await prefs.setInt(keyPenaltySquatsDone, squatsDone);
-      await prefs.setInt(keyPenaltySquatsGoal, squatsGoal);
+      await prefs.setInt(keyPenaltySquatsGoal, safeGoal);
 
       final String? rawSave = prefs.getString(_mainKey);
       if (rawSave != null && rawSave.isNotEmpty) {
@@ -104,12 +102,10 @@ class StorageService {
           final JsonMap updated = JsonMap.from(decoded);
           updated['penaltyActive'] = active;
           updated['penaltySquats'] = squatsDone;
-          updated['penaltyGoal'] = squatsGoal;
+          updated['penaltyGoal'] = safeGoal;
           await prefs.setString(_mainKey, jsonEncode(updated));
         }
       }
-
-      await prefs.reload();
     } catch (e) {
       dlog("Erreur writePenaltyState : $e");
     }
@@ -118,7 +114,6 @@ class StorageService {
   static Future<JsonMap> readPenaltyState() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.reload();
       bool active = prefs.getBool(keyPenaltyActive) ?? false;
       int squatsDone = prefs.getInt(keyPenaltySquatsDone) ?? 0;
       int squatsGoal = prefs.getInt(keyPenaltySquatsGoal) ?? 100;

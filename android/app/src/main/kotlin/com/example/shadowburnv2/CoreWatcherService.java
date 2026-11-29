@@ -19,20 +19,22 @@ import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import java.util.Arrays;
 import java.util.List;
 
 public class CoreWatcherService extends Service {
-    private static final String CHANNEL_ID = "CoreWatcherActiveChannel_v2";
+    private static final String TAG = "CerberusDiag";
+    private static final String CHANNEL_ID = "CoreWatcherActiveChannel_v3";
     private static final int NOTIFICATION_ID = 7777;
     private static final int RESURRECT_REQUEST_CODE = 9999;
-    private static final long PATROL_INTERVAL_MS = 220L;
-    private static final long USAGE_LOOKBACK_MS = 5000L;
+    private static final long PATROL_INTERVAL_MS = 120L;
+    private static final long USAGE_LOOKBACK_MS = 3500L;
     private static final long GRACE_DURATION_MS = 15000L;
-    private static final long ALARM_MIN_INTERVAL_MS = 20000L;
-    private static final long ALARM_DELAY_MS = 22000L;
-    private static final long BRING_COOLDOWN_MS = 350L;
+    private static final long ALARM_MIN_INTERVAL_MS = 55000L;
+    private static final long ALARM_DELAY_MS = 60000L;
+    private static final long BRING_COOLDOWN_MS = 150L;
 
     private PowerManager.WakeLock wakeLock = null;
     private volatile boolean isRunning = false;
@@ -41,6 +43,7 @@ public class CoreWatcherService extends Service {
     private long lastAlarmScheduledMs = 0L;
     private long lastBringToFrontMs = 0L;
     private volatile String currentTrackedForegroundPkg = "";
+    private volatile boolean loggedGraceSkip = false;
 
     public static volatile long emergencyGraceUntil = 0L;
 
@@ -88,6 +91,23 @@ public class CoreWatcherService extends Service {
         }
     }
 
+    public static void clearEmergencyGrace(Context context) {
+        emergencyGraceUntil = 0L;
+        if (context != null) {
+            try {
+                if (isPenaltyActiveInPrefs(context)) {
+                    Intent clearIntent = new Intent(context, CoreWatcherService.class);
+                    clearIntent.setAction("ACTION_CLEAR_GRACE");
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(clearIntent);
+                    } else {
+                        context.startService(clearIntent);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private String getHomeLauncherPackageName() {
         try {
             Intent intent = new Intent(Intent.ACTION_MAIN);
@@ -111,6 +131,7 @@ public class CoreWatcherService extends Service {
         super.onCreate();
         createNotificationChannel();
         ensureForegroundImmediate();
+        Log.d(TAG, "onCreate channel=" + CHANNEL_ID);
     }
 
     private void ensureForegroundImmediate() {
@@ -141,12 +162,13 @@ public class CoreWatcherService extends Service {
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
 
             startForeground(NOTIFICATION_ID, notification);
         } catch (Throwable t) {
-            t.printStackTrace();
+            Log.e(TAG, "ensureForegroundImmediate error", t);
         }
     }
 
@@ -154,15 +176,18 @@ public class CoreWatcherService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         ensureForegroundImmediate();
         String actionVal = (intent != null) ? intent.getAction() : null;
+        boolean penaltyActive = isPenaltyActiveInPrefs(this);
+        Log.d(TAG, "onStartCommand action=" + actionVal + " penalty=" + penaltyActive);
 
         if ("ACTION_STOP_COREWATCHER".equals(actionVal)) {
             stopWatcherCompletely();
             return START_NOT_STICKY;
         }
 
-        if ("ACTION_EMERGENCY_GRACE".equals(actionVal)) {
-            emergencyGraceUntil = System.currentTimeMillis() + GRACE_DURATION_MS;
-            if (!isPenaltyActiveInPrefs(this)) {
+        if ("ACTION_CLEAR_GRACE".equals(actionVal)) {
+            emergencyGraceUntil = 0L;
+            loggedGraceSkip = false;
+            if (!penaltyActive) {
                 stopWatcherCompletely();
                 return START_NOT_STICKY;
             }
@@ -170,7 +195,18 @@ public class CoreWatcherService extends Service {
             return START_STICKY;
         }
 
-        if (!isPenaltyActiveInPrefs(this)) {
+        if ("ACTION_EMERGENCY_GRACE".equals(actionVal)) {
+            emergencyGraceUntil = System.currentTimeMillis() + GRACE_DURATION_MS;
+            loggedGraceSkip = false;
+            if (!penaltyActive) {
+                stopWatcherCompletely();
+                return START_NOT_STICKY;
+            }
+            startWatchdogLoop();
+            return START_STICKY;
+        }
+
+        if (!penaltyActive) {
             stopWatcherCompletely();
             return START_NOT_STICKY;
         }
@@ -188,6 +224,7 @@ public class CoreWatcherService extends Service {
         isRunning = false;
         emergencyGraceUntil = 0L;
         currentTrackedForegroundPkg = "";
+        loggedGraceSkip = false;
         if (patrolThread != null) {
             try {
                 patrolThread.interrupt();
@@ -311,6 +348,8 @@ public class CoreWatcherService extends Service {
             return;
         }
         lastBringToFrontMs = now;
+        currentTrackedForegroundPkg = "";
+        Log.d(TAG, "bringAppToFrontInstant triggered");
         try {
             Intent launchIntent = new Intent(this, MainActivity.class);
             launchIntent.addFlags(
@@ -325,7 +364,9 @@ public class CoreWatcherService extends Service {
             } else {
                 startActivity(launchIntent);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.e(TAG, "bringAppToFrontInstant error", t);
+        }
     }
 
     private void startWatchdogLoop() {
@@ -336,6 +377,7 @@ public class CoreWatcherService extends Service {
 
         final String homeLauncherPkg = getHomeLauncherPackageName();
         final String selfPkg = getPackageName();
+        Log.d(TAG, "Watchdog started launcher=" + homeLauncherPkg + " self=" + selfPkg);
 
         patrolThread = new Thread(() -> {
             while (isRunning && !isStopping) {
@@ -347,8 +389,16 @@ public class CoreWatcherService extends Service {
                         break;
                     }
 
-                    if (System.currentTimeMillis() < emergencyGraceUntil) {
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs < emergencyGraceUntil) {
+                        if (!loggedGraceSkip) {
+                            loggedGraceSkip = true;
+                            Log.d(TAG, "Grace active for " + (emergencyGraceUntil - nowMs) + "ms");
+                        }
                         continue;
+                    } else if (loggedGraceSkip) {
+                        loggedGraceSkip = false;
+                        Log.d(TAG, "Grace expired, resuming enforcement");
                     }
 
                     String currentPkg = getForegroundPackageName();
@@ -359,9 +409,11 @@ public class CoreWatcherService extends Service {
                     if (currentPkg.equals(selfPkg)
                         || currentPkg.equals(homeLauncherPkg)
                         || isPackageWhitelisted(currentPkg)) {
+                        currentTrackedForegroundPkg = "";
                         continue;
                     }
 
+                    Log.d(TAG, "Blocking external pkg=" + currentPkg);
                     bringAppToFrontInstant();
                 } catch (InterruptedException e) {
                     break;
@@ -417,6 +469,9 @@ public class CoreWatcherService extends Service {
             }
 
             if (!latestPkg.isEmpty()) {
+                if (!latestPkg.equals(currentTrackedForegroundPkg)) {
+                    Log.d(TAG, "Foreground event pkg=" + latestPkg);
+                }
                 currentTrackedForegroundPkg = latestPkg;
                 return latestPkg;
             }
@@ -467,6 +522,7 @@ public class CoreWatcherService extends Service {
                 NotificationManager.IMPORTANCE_DEFAULT
             );
             serviceChannel.setDescription("Surveillance d'arrière-plan du Système");
+            serviceChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             serviceChannel.setShowBadge(false);
 
             NotificationManager manager = getSystemService(NotificationManager.class);

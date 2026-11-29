@@ -22,7 +22,7 @@ void cerberusCallbackDispatcher() {
         return true;
       }
 
-      await LockService.lockScreen(force: true);
+      await LockService.lockScreen(force: false);
       return true;
     } catch (e, stack) {
       debugPrint('[CERBERUS_BACKGROUND] Échec tâche : $e');

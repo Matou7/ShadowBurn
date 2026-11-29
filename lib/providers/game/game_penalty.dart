@@ -4,19 +4,57 @@ part of '../game_provider.dart';
 
 mixin _PenaltyLogic on _GameBase {
   bool _isProcessingSquats = false;
+  Future<void> _penaltyOpChain = Future<void>.value();
+
+  Future<void> _enqueuePenaltyOp(Future<void> Function() action) {
+    _penaltyOpChain = _penaltyOpChain.then((_) => action()).catchError((Object e) {
+      dlog("Erreur opération pénalité : $e");
+    });
+    return _penaltyOpChain;
+  }
+
+  Future<void> _applyPenaltyStateAsync({
+    required bool active,
+    required int squatsDone,
+    required int squatsGoal,
+    required bool persistState,
+  }) async {
+    final int safeGoal = squatsGoal > 0 ? squatsGoal : 100;
+    await StorageService.writePenaltyState(
+      active: active,
+      squatsDone: squatsDone,
+      squatsGoal: safeGoal,
+    );
+
+    if (persistState) {
+      if (_sandbox && SandboxManager.persistPenalty) {
+        await SandboxManager.saveSandbox(_toJson());
+      } else if (!_sandbox) {
+        await _saveNow();
+      }
+    }
+
+    if (active) {
+      await LockService.lockScreen(force: true);
+    } else {
+      await LockService.unlockScreen(force: true);
+    }
+  }
 
   void restorePenaltyState(int squatsDone, int squatsGoal) {
     _isInPenaltyZone = true;
     _penaltySquatsDone = squatsDone;
     _kPenaltyGoal = squatsGoal > 0 ? squatsGoal : 100;
     unawaited(
-      StorageService.writePenaltyState(
-        active: true,
-        squatsDone: _penaltySquatsDone,
-        squatsGoal: _kPenaltyGoal,
+      _enqueuePenaltyOp(
+        () => _applyPenaltyStateAsync(
+          active: true,
+          squatsDone: _penaltySquatsDone,
+          squatsGoal: _kPenaltyGoal,
+          persistState: false,
+        ),
       ),
     );
-    unawaited(LockService.lockScreen(force: true));
     _notify();
   }
 
@@ -30,7 +68,17 @@ mixin _PenaltyLogic on _GameBase {
       _kPenaltyGoal += 100;
     }
 
-    _applyPenaltyLockAndPersist();
+    unawaited(
+      _enqueuePenaltyOp(
+        () => _applyPenaltyStateAsync(
+          active: true,
+          squatsDone: _penaltySquatsDone,
+          squatsGoal: _kPenaltyGoal,
+          persistState: true,
+        ),
+      ),
+    );
+    _notify();
   }
 
   void triggerPenaltyState(String reason) {
@@ -44,18 +92,15 @@ mixin _PenaltyLogic on _GameBase {
     _kPenaltyGoal = 100;
 
     unawaited(
-      StorageService.writePenaltyState(
-        active: true,
-        squatsDone: 0,
-        squatsGoal: 100,
+      _enqueuePenaltyOp(
+        () => _applyPenaltyStateAsync(
+          active: true,
+          squatsDone: 0,
+          squatsGoal: 100,
+          persistState: true,
+        ),
       ),
     );
-
-    if (SandboxManager.persistPenalty) {
-      unawaited(SandboxManager.saveSandbox(_toJson()));
-    }
-
-    unawaited(LockService.lockScreen(force: true));
     NotificationService.showNotification(
       "PÉNALITÉ QUOTIDIENNE",
       "Quête non validée. Le Système verrouille le Hardware.",
@@ -69,27 +114,16 @@ mixin _PenaltyLogic on _GameBase {
     _penaltySquatsDone = 0;
     _kPenaltyGoal = 150;
 
-    _applyPenaltyLockAndPersist();
-  }
-
-  void _applyPenaltyLockAndPersist() {
-    _isInPenaltyZone = true;
-
     unawaited(
-      StorageService.writePenaltyState(
-        active: true,
-        squatsDone: _penaltySquatsDone,
-        squatsGoal: _kPenaltyGoal,
+      _enqueuePenaltyOp(
+        () => _applyPenaltyStateAsync(
+          active: true,
+          squatsDone: _penaltySquatsDone,
+          squatsGoal: _kPenaltyGoal,
+          persistState: true,
+        ),
       ),
     );
-
-    if (_sandbox && SandboxManager.persistPenalty) {
-      unawaited(SandboxManager.saveSandbox(_toJson()));
-    } else if (!_sandbox) {
-      unawaited(_saveNow());
-    }
-
-    unawaited(LockService.lockScreen(force: true));
     _notify();
   }
 
@@ -107,24 +141,23 @@ mixin _PenaltyLogic on _GameBase {
       dlog(
           "Squats de pénalité : +$count | Total : $_penaltySquatsDone / $_kPenaltyGoal");
 
+      final bool shouldPersist = !(_sandbox && !SandboxManager.persistPenalty);
+
       if (_penaltySquatsDone >= _kPenaltyGoal) {
         _isInPenaltyZone = false;
         _penaltySquatsDone = 0;
         _kPenaltyGoal = 100;
 
         unawaited(
-          StorageService.writePenaltyState(
-            active: false,
-            squatsDone: 0,
-            squatsGoal: 100,
+          _enqueuePenaltyOp(
+            () => _applyPenaltyStateAsync(
+              active: false,
+              squatsDone: 0,
+              squatsGoal: 100,
+              persistState: shouldPersist,
+            ),
           ),
         );
-
-        if (!(_sandbox && !SandboxManager.persistPenalty)) {
-          unawaited(_saveNow());
-        }
-
-        unawaited(LockService.unlockScreen(force: true));
         _notify();
 
         NotificationService.showNotification(
@@ -134,21 +167,15 @@ mixin _PenaltyLogic on _GameBase {
         );
       } else {
         unawaited(
-          StorageService.writePenaltyState(
-            active: true,
-            squatsDone: _penaltySquatsDone,
-            squatsGoal: _kPenaltyGoal,
+          _enqueuePenaltyOp(
+            () => _applyPenaltyStateAsync(
+              active: true,
+              squatsDone: _penaltySquatsDone,
+              squatsGoal: _kPenaltyGoal,
+              persistState: shouldPersist,
+            ),
           ),
         );
-
-        if (!(_sandbox && !SandboxManager.persistPenalty)) {
-          if (SandboxManager.persistPenalty) {
-            unawaited(SandboxManager.saveSandbox(_toJson()));
-          } else {
-            _requestSave();
-          }
-        }
-        unawaited(LockService.lockScreen(force: true));
         _notify();
       }
     } catch (e) {

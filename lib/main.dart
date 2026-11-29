@@ -848,8 +848,6 @@ class GameWrapper extends StatefulWidget {
 }
 
 class _GameWrapperState extends State<GameWrapper> with WidgetsBindingObserver {
-  bool? _lastLockState;
-
   @override
   void initState() {
     super.initState();
@@ -870,16 +868,6 @@ class _GameWrapperState extends State<GameWrapper> with WidgetsBindingObserver {
       unawaited(LockService.cancelEmergencyExemption());
       final game = context.read<GameProvider>();
       if (game.isInPenaltyZone || game.isInDungeon) {
-        _lastLockState = true;
-        unawaited(LockService.lockScreen(force: true));
-      }
-    }
-  }
-
-  void _syncNativeLock(bool shouldLock) {
-    if (_lastLockState != shouldLock) {
-      _lastLockState = shouldLock;
-      if (shouldLock) {
         unawaited(LockService.lockScreen(force: true));
       } else {
         unawaited(LockService.unlockScreen(force: true));
@@ -890,9 +878,6 @@ class _GameWrapperState extends State<GameWrapper> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final game = context.watch<GameProvider>();
-
-    final bool shouldLock = game.isInPenaltyZone || game.isInDungeon;
-    _syncNativeLock(shouldLock);
 
     if (!game.isLoaded && !game.isInPenaltyZone && !game.isInDungeon) {
       return const _LoadingScreen();

@@ -45,6 +45,7 @@ class MainActivity : FlutterActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         } else {
+            @Suppress("DEPRECATION")
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
@@ -69,7 +70,7 @@ class MainActivity : FlutterActivity() {
             .commit()
     }
 
-    private fun checkAndEnforcePenaltyOnResume() {
+    private fun enforcePenaltyServiceIfActive() {
         try {
             if (CoreWatcherService.isPenaltyActiveInPrefs(this)) {
                 startCoreWatcherService()
@@ -87,13 +88,13 @@ class MainActivity : FlutterActivity() {
             lastIntentUrl = url
             intentMethodChannel?.invokeMethod("onNewIntent", url)
         }
-        checkAndEnforcePenaltyOnResume()
+        enforcePenaltyServiceIfActive()
     }
 
     override fun onResume() {
         super.onResume()
         overridePendingTransition(0, 0)
-        checkAndEnforcePenaltyOnResume()
+        enforcePenaltyServiceIfActive()
     }
 
     override fun onPause() {
@@ -224,8 +225,13 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
-                "grantEmergencyGrace", "resetEmergencyExemption" -> {
+                "grantEmergencyGrace" -> {
                     CoreWatcherService.grantEmergencyGrace(this)
+                    result.success(true)
+                }
+
+                "resetEmergencyExemption" -> {
+                    CoreWatcherService.clearEmergencyGrace(this)
                     result.success(true)
                 }
 
@@ -403,6 +409,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun isBatteryOptimizationIgnored(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -427,6 +434,7 @@ class MainActivity : FlutterActivity() {
             val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
             } else {
+                @Suppress("DEPRECATION")
                 appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
             }
             mode == AppOpsManager.MODE_ALLOWED
@@ -486,6 +494,7 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            @Suppress("BatteryLife")
             val batteryIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                 data = Uri.parse("package:$packageName")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
