@@ -91,7 +91,7 @@ mixin _LifecycleLogic on _GameBase {
           _isActiveDungeonRed = false;
           _dungeonTimer?.cancel();
           if (!nativePenaltyActive) {
-            LockService.unlockScreen(force: true);
+            await LockService.unlockScreen(force: true);
           }
         }
       }
@@ -101,8 +101,7 @@ mixin _LifecycleLogic on _GameBase {
 
     if (nativePenaltyActive) {
       _isInPenaltyZone = true;
-      _penaltySquatsDone =
-          _penaltySquatsDone > 0 ? _penaltySquatsDone : nativeSquatsDone;
+      _penaltySquatsDone = max(_penaltySquatsDone, nativeSquatsDone);
       _kPenaltyGoal = nativeSquatsGoal > 0
           ? nativeSquatsGoal
           : (_kPenaltyGoal > 0 ? _kPenaltyGoal : 100);
@@ -112,7 +111,10 @@ mixin _LifecycleLogic on _GameBase {
 
     _syncTitleWithRank();
 
-    if (!_isInPenaltyZone || (_sandbox && !_godModePersistPenalty)) {
+    final bool keepPenalty =
+        _isInPenaltyZone && (!_sandbox || _godModePersistPenalty);
+
+    if (!keepPenalty) {
       _isInPenaltyZone = false;
       _penaltySquatsDone = 0;
       await StorageService.writePenaltyState(
@@ -173,7 +175,7 @@ mixin _LifecycleLogic on _GameBase {
       _updateOngoingSystem(force: true);
     }
 
-    if (_isInPenaltyZone && (!_sandbox || _godModePersistPenalty)) {
+    if (keepPenalty) {
       await StorageService.writePenaltyState(
         active: true,
         squatsDone: _penaltySquatsDone,

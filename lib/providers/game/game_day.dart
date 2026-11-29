@@ -20,8 +20,7 @@ mixin _DayLogic on _GameBase {
   @override
   void toggleRunTracking() {
     _isTracking = !_isTracking;
-    
-    // Gère le démarrage ou l'arrêt effectif du service de podomètre natif
+
     if (_isTracking) {
       _steps.start();
     } else {
@@ -36,7 +35,6 @@ mixin _DayLogic on _GameBase {
   void addReps(String type, int count) {
     final t = type.toLowerCase();
 
-    // 1. ISOLATION ZONE DE PÉNALITÉ : Priorité absolue, aucun XP, aucun contournement.
     if (_isInPenaltyZone) {
       if (t.contains("squat")) {
         processPenaltySquats(count);
@@ -44,16 +42,17 @@ mixin _DayLogic on _GameBase {
       return;
     }
 
-    // 2. ISOLATION STRICTE DONJON
     if (_activeDungeon != null) {
       final dungeon = _activeDungeon!;
       for (int i = 0; i < dungeon.tasks.length; i++) {
-        final taskType = (dungeon.tasks[i]['type'] as String? ?? '').toLowerCase();
+        final taskType =
+            (dungeon.tasks[i]['type'] as String? ?? '').toLowerCase();
         if ((t.contains("pompe") && taskType.contains("pompe")) ||
             (t.contains("abdo") && taskType.contains("abdo")) ||
             (t.contains("squat") && taskType.contains("squat"))) {
           final double maxReq = (dungeon.tasks[i]['amount'] as num).toDouble();
-          dungeon.progress[i] = (dungeon.progress[i] + count).clamp(0.0, maxReq);
+          dungeon.progress[i] =
+              (dungeon.progress[i] + count).clamp(0.0, maxReq);
         }
       }
 
@@ -65,7 +64,6 @@ mixin _DayLogic on _GameBase {
       return;
     }
 
-    // 3. QUÊTE QUOTIDIENNE NORMALE
     if (t.contains("pompe")) {
       _pompes += count;
       _totalPompes += count;
@@ -126,7 +124,9 @@ mixin _DayLogic on _GameBase {
   void _syncCycleWithCalendar() {
     final String today = _todayKey();
     final dynamic entry = _calendarHistory[today];
-    if (entry is Map && entry['status'] == 'gold' && _dailyCyclesCompleted == 0) {
+    if (entry is Map &&
+        entry['status'] == 'gold' &&
+        _dailyCyclesCompleted == 0) {
       _dailyCyclesCompleted = 1;
     }
   }
@@ -140,17 +140,23 @@ mixin _DayLogic on _GameBase {
     final bool squatsOk = _squats >= goalDailyExo;
 
     final dynamic existingEntry = _calendarHistory[today];
-    final bool alreadyGold = (existingEntry is Map && existingEntry['status'] == 'gold');
+    final bool alreadyGold =
+        (existingEntry is Map && existingEntry['status'] == 'gold');
 
-    if ((kmOk && pompesOk && abdosOk && squatsOk) || _dailyCyclesCompleted > 0 || alreadyGold) {
+    if ((kmOk && pompesOk && abdosOk && squatsOk) ||
+        _dailyCyclesCompleted > 0 ||
+        alreadyGold) {
       _calendarHistory[today] = {
         'status': 'gold',
         'recordBroken': _recordBrokenToday,
       };
     } else {
-      final bool wasWhiteZone = (existingEntry is Map && existingEntry['status'] == 'white_zone');
+      final bool wasWhiteZone =
+          (existingEntry is Map && existingEntry['status'] == 'white_zone');
       _calendarHistory[today] = {
-        'status': wasWhiteZone ? 'white_zone' : (_dailyKm >= goalKm ? 'blue' : 'grey'),
+        'status': wasWhiteZone
+            ? 'white_zone'
+            : (_dailyKm >= goalKm ? 'blue' : 'grey'),
         'recordBroken': _recordBrokenToday,
       };
     }
@@ -159,15 +165,16 @@ mixin _DayLogic on _GameBase {
   @override
   Future<void> checkMidnightReset() async {
     final String today = _todayKey();
-    
+
     final prefs = await SharedPreferences.getInstance();
     final int lastKnownMs = prefs.getInt('shadow_last_known_ms') ?? 0;
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    
+
     if (nowMs < lastKnownMs) {
       if ((lastKnownMs - nowMs) > 300000) {
-        dlog("[SÉCURITÉ] Anomalie Temporelle détectée. Le temps a été altéré.");
-        return; 
+        dlog(
+            "[SÉCURITÉ] Anomalie Temporelle détectée. Le temps a été altéré.");
+        return;
       }
     } else {
       await prefs.setInt('shadow_last_known_ms', nowMs);
@@ -190,14 +197,16 @@ mixin _DayLogic on _GameBase {
       return;
     }
 
-    final DateTime lastUtc = DateTime.utc(lastRaw.year, lastRaw.month, lastRaw.day);
-    final DateTime currentUtc = DateTime.utc(currentRaw.year, currentRaw.month, currentRaw.day);
+    final DateTime lastUtc =
+        DateTime.utc(lastRaw.year, lastRaw.month, lastRaw.day);
+    final DateTime currentUtc =
+        DateTime.utc(currentRaw.year, currentRaw.month, currentRaw.day);
 
     final int daysDiff = currentUtc.difference(lastUtc).inDays;
-    
+
     if (daysDiff < 0) {
       dlog("[SÉCURITÉ] Retour dans le passé détecté sur la date civile.");
-      return; 
+      return;
     }
 
     if (daysDiff == 0) {
@@ -223,20 +232,25 @@ mixin _DayLogic on _GameBase {
     }
 
     for (int i = 0; i < daysDiff; i++) {
-      final DateTime evalDate = DateTime.utc(lastUtc.year, lastUtc.month, lastUtc.day + i);
+      final DateTime evalDate =
+          DateTime.utc(lastUtc.year, lastUtc.month, lastUtc.day + i);
       final String evaluatedDayKey =
           "${evalDate.year}-${evalDate.month.toString().padLeft(2, '0')}-${evalDate.day.toString().padLeft(2, '0')}";
 
       final dynamic histEntry = _calendarHistory[evaluatedDayKey];
-      final String? existingStatus = histEntry is Map ? histEntry['status']?.toString() : null;
+      final String? existingStatus =
+          histEntry is Map ? histEntry['status']?.toString() : null;
 
       final bool isWhiteZoneDay = (existingStatus == 'white_zone');
-      final bool dayDone = ((i == 0) && _dailyCyclesCompleted > 0) || (existingStatus == 'gold');
+      final bool dayDone =
+          ((i == 0) && _dailyCyclesCompleted > 0) || (existingStatus == 'gold');
 
       if (dayDone) {
         _calendarHistory[evaluatedDayKey] = {
           'status': 'gold',
-          'recordBroken': (i == 0) ? _recordBrokenToday : (histEntry is Map ? (histEntry['recordBroken'] == true) : false),
+          'recordBroken': (i == 0)
+              ? _recordBrokenToday
+              : (histEntry is Map ? (histEntry['recordBroken'] == true) : false),
         };
       } else if (isWhiteZoneDay) {
         _calendarHistory[evaluatedDayKey] = {
@@ -276,10 +290,9 @@ mixin _DayLogic on _GameBase {
     bool completedAtLeastOne = false;
 
     while (_dailyKm >= goalKm &&
-           _pompes >= goalDailyExo &&
-           _abdos >= goalDailyExo &&
-           _squats >= goalDailyExo) {
-
+        _pompes >= goalDailyExo &&
+        _abdos >= goalDailyExo &&
+        _squats >= goalDailyExo) {
       _dailyCyclesCompleted++;
       completedAtLeastOne = true;
 
@@ -320,9 +333,11 @@ mixin _DayLogic on _GameBase {
         String keyMsg = "";
 
         if (dropKey) {
-          final String droppedRank = _rng.nextBool() ? _rank : (Balance.next(_rank) ?? _rank);
+          final String droppedRank =
+              _rng.nextBool() ? _rank : (Balance.next(_rank) ?? _rank);
           _inventoryKeys[droppedRank] = (_inventoryKeys[droppedRank] ?? 0) + 1;
-          keyMsg = "\nRÉCOMPENSE RARE : Clé de Donjon Rang $droppedRank acquise !";
+          keyMsg =
+              "\nRÉCOMPENSE RARE : Clé de Donjon Rang $droppedRank acquise !";
         }
 
         NotificationService.showNotification(
@@ -369,7 +384,6 @@ mixin _DayLogic on _GameBase {
 
   @override
   void _onSteps(StepEvent e) {
-    // CONDITION STRICTE : Ignore les pas si le bouton Play (isTracking) n'est pas activé !
     if (!_isTracking) return;
 
     final int diff = e.delta;
@@ -414,9 +428,12 @@ mixin _DayLogic on _GameBase {
     }
     _lastOngoingUpdate = now;
 
-    final double p = (_pompes / max(1, goalDailyExo)).clamp(0.0, 1.0).toDouble();
-    final double a = (_abdos / max(1, goalDailyExo)).clamp(0.0, 1.0).toDouble();
-    final double s = (_squats / max(1, goalDailyExo)).clamp(0.0, 1.0).toDouble();
+    final double p =
+        (_pompes / max(1, goalDailyExo)).clamp(0.0, 1.0).toDouble();
+    final double a =
+        (_abdos / max(1, goalDailyExo)).clamp(0.0, 1.0).toDouble();
+    final double s =
+        (_squats / max(1, goalDailyExo)).clamp(0.0, 1.0).toDouble();
     final double k = (_dailyKm / max(0.1, goalKm)).clamp(0.0, 1.0).toDouble();
 
     final int avgProgress = ((p + a + s + k) / 4 * 100).toInt();

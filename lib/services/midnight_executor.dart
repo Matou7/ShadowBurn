@@ -83,20 +83,20 @@ void callbackDispatcher() {
             squats >= cfg.goalExo &&
             km >= cfg.goalKm;
 
-        // Si on n'est pas en zone blanche et que la quête a échoué
         if (!isWhiteZone && !cycleMet && !quotasMet) {
           final bool canOverlay = await Permission.systemAlertWindow.isGranted;
 
-          // Lecture du quota actuel de pénalité natif pour ajouter (et non empiler à l'infini)
           final penaltyState = await StorageService.readPenaltyState();
-          final int newGoal = penaltyState['active']
-              ? (penaltyState['squatsGoal'] + 100)
-              : 100;
+          final int currentDone = (penaltyState['squatsDone'] as int?) ?? 0;
+          final int currentGoal = (penaltyState['squatsGoal'] as int?) ?? 100;
+          final bool wasActive = penaltyState['active'] == true;
+
+          final int newGoal = wasActive ? (currentGoal + 100) : 100;
           final int finalGoal = canOverlay ? newGoal : newGoal + 50;
 
           await StorageService.writePenaltyState(
             active: true,
-            squatsDone: penaltyState['squatsDone'],
+            squatsDone: currentDone,
             squatsGoal: finalGoal,
           );
 
@@ -107,8 +107,6 @@ void callbackDispatcher() {
           await _triggerPenaltyNotification();
         }
 
-        // On force la mise à jour de la date dans le JSON depuis le background
-        // pour empêcher l'empilement infini si le joueur ne lance pas l'app le lendemain.
         decoded['lastResetDate'] = todayStr;
         decoded['dailyCyclesCompleted'] = 0;
         decoded['pompes'] = 0;
@@ -124,7 +122,9 @@ void callbackDispatcher() {
       await _checkAntiFlemmeSnacking(decoded, prefs, now);
 
       return true;
-    } catch (_) {
+    } catch (e, stack) {
+      debugPrint('[MIDNIGHT_EXECUTOR] Erreur : $e');
+      debugPrintStack(stackTrace: stack);
       return false;
     }
   });
@@ -220,16 +220,17 @@ Future<void> _triggerPenaltyNotification() async {
 }
 
 class MidnightExecutor {
-  static Future<void> init() async {
-    await Workmanager().initialize(
-      callbackDispatcher,
-    );
+  static bool _initialized = false;
 
+  static Future<void> init() async {
+    if (_initialized) return;
+    await Workmanager().initialize(callbackDispatcher);
     await Workmanager().registerPeriodicTask(
       "shadowburn_midnight_check",
       "midnightPenaltyCheck",
       frequency: const Duration(minutes: 15),
       existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
     );
+    _initialized = true;
   }
 }

@@ -24,15 +24,15 @@ import java.util.Arrays;
 import java.util.List;
 
 public class CoreWatcherService extends Service {
-    private static final String CHANNEL_ID = "CoreWatcherSystemLockChannel";
+    private static final String CHANNEL_ID = "CoreWatcherActiveChannel_v2";
     private static final int NOTIFICATION_ID = 7777;
     private static final int RESURRECT_REQUEST_CODE = 9999;
-    private static final long PATROL_INTERVAL_MS = 180L;
-    private static final long USAGE_LOOKBACK_MS = 6000L;
+    private static final long PATROL_INTERVAL_MS = 220L;
+    private static final long USAGE_LOOKBACK_MS = 5000L;
     private static final long GRACE_DURATION_MS = 15000L;
     private static final long ALARM_MIN_INTERVAL_MS = 20000L;
     private static final long ALARM_DELAY_MS = 22000L;
-    private static final long BRING_COOLDOWN_MS = 450L;
+    private static final long BRING_COOLDOWN_MS = 350L;
 
     private PowerManager.WakeLock wakeLock = null;
     private volatile boolean isRunning = false;
@@ -101,6 +101,11 @@ public class CoreWatcherService extends Service {
         return "";
     }
 
+    private int resolveSmallIcon() {
+        int mipmapId = getResources().getIdentifier("ic_launcher", "mipmap", getPackageName());
+        return mipmapId != 0 ? mipmapId : android.R.drawable.ic_dialog_info;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -131,12 +136,11 @@ public class CoreWatcherService extends Service {
 
             Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("CERBÈRE ACTIF")
-                .setContentText("Surveillance du premier plan en cours.")
-                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setContentText("Zone de pénalité surveillée en arrière-plan.")
+                .setSmallIcon(resolveSmallIcon())
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
-                .setSilent(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
 
@@ -390,20 +394,23 @@ public class CoreWatcherService extends Service {
 
             UsageEvents.Event event = new UsageEvents.Event();
             String latestPkg = "";
+            long latestTs = 0L;
 
             while (events.hasNextEvent()) {
                 events.getNextEvent(event);
                 int type = event.getEventType();
+                long ts = event.getTimeStamp();
                 if (type == UsageEvents.Event.ACTIVITY_RESUMED
                     || type == UsageEvents.Event.MOVE_TO_FOREGROUND) {
                     String pkg = event.getPackageName();
-                    if (pkg != null && !pkg.isEmpty()) {
+                    if (pkg != null && !pkg.isEmpty() && ts >= latestTs) {
+                        latestTs = ts;
                         latestPkg = pkg;
                     }
                 } else if (type == UsageEvents.Event.ACTIVITY_STOPPED
                     || type == UsageEvents.Event.MOVE_TO_BACKGROUND) {
                     String pkg = event.getPackageName();
-                    if (pkg != null && pkg.equals(currentTrackedForegroundPkg)) {
+                    if (pkg != null && pkg.equals(currentTrackedForegroundPkg) && ts >= latestTs) {
                         currentTrackedForegroundPkg = "";
                     }
                 }
@@ -457,12 +464,10 @@ public class CoreWatcherService extends Service {
             NotificationChannel serviceChannel = new NotificationChannel(
                 CHANNEL_ID,
                 "Cerbère Watchdog",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             );
             serviceChannel.setDescription("Surveillance d'arrière-plan du Système");
             serviceChannel.setShowBadge(false);
-            serviceChannel.setSound(null, null);
-            serviceChannel.enableVibration(false);
 
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {

@@ -1,4 +1,4 @@
-﻿// android/app/src/main/kotlin/com/example/shadowburnv2/MainActivity.kt
+// android/app/src/main/kotlin/com/example/shadowburnv2/MainActivity.kt
 
 package com.example.shadowburnv2
 
@@ -56,7 +56,9 @@ class MainActivity : FlutterActivity() {
             lastIntentUrl = it
         }
 
-        checkAndEnforcePenaltyOnStartup()
+        if (CoreWatcherService.isPenaltyActiveInPrefs(this)) {
+            startCoreWatcherService()
+        }
     }
 
     private fun setPenaltyFlag(active: Boolean) {
@@ -67,12 +69,10 @@ class MainActivity : FlutterActivity() {
             .commit()
     }
 
-    private fun checkAndEnforcePenaltyOnStartup() {
+    private fun checkAndEnforcePenaltyOnResume() {
         try {
             if (CoreWatcherService.isPenaltyActiveInPrefs(this)) {
                 startCoreWatcherService()
-            } else {
-                stopCoreWatcherService()
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -87,13 +87,13 @@ class MainActivity : FlutterActivity() {
             lastIntentUrl = url
             intentMethodChannel?.invokeMethod("onNewIntent", url)
         }
-        checkAndEnforcePenaltyOnStartup()
+        checkAndEnforcePenaltyOnResume()
     }
 
     override fun onResume() {
         super.onResume()
         overridePendingTransition(0, 0)
-        checkAndEnforcePenaltyOnStartup()
+        checkAndEnforcePenaltyOnResume()
     }
 
     override fun onPause() {

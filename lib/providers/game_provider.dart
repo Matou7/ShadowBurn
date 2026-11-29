@@ -80,10 +80,16 @@ class GameProvider extends _GameBase
 
   GameProvider() {
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_initPreferencesAndState());
+  }
+
+  Future<void> _initPreferencesAndState() async {
     _licenseInitFuture = _restoreCachedLicense();
-    _restorePairedAdminRoom();
-    _initAwakeningDate();
-    initializeGame();
+    await Future.wait([
+      _restorePairedAdminRoom(),
+      _initAwakeningDate(),
+    ]);
+    await initializeGame();
   }
 
   Future<bool> ensureProStatusLoaded() async {
@@ -159,15 +165,6 @@ class GameProvider extends _GameBase
         _persistedLicenseKey = cleanKey;
         _isPro = true;
         notifyListeners();
-
-        final bool stillValid = await _verifyLicenseWithBackend(
-          cleanKey,
-          allowOfflineCache: true,
-          bindOnServer: false,
-        );
-        if (!stillValid) {
-          await revokeProStatusLocally();
-        }
       }
     } catch (_) {}
   }

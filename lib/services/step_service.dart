@@ -13,15 +13,32 @@ class StepEvent {
 
 class StepService {
   StreamSubscription<StepCount>? _sub;
+  SharedPreferences? _prefs;
   int? _baseline;
+  int _lastPersistedBaseline = -1;
   void Function(StepEvent event)? _onEvent;
 
   int? get baseline => _baseline;
 
-  Future<void> configure({required int? baseline, required void Function(StepEvent event) onEvent}) async {
+  Future<SharedPreferences> _getPrefs() async {
+    _prefs ??= await SharedPreferences.getInstance();
+    return _prefs!;
+  }
+
+  Future<void> _persistBaselineIfNeeded(int value) async {
+    if (_lastPersistedBaseline == value) return;
+    _lastPersistedBaseline = value;
+    final prefs = await _getPrefs();
+    await prefs.setInt('shadow_step_baseline', value);
+  }
+
+  Future<void> configure({
+    required int? baseline,
+    required void Function(StepEvent event) onEvent,
+  }) async {
     _onEvent = onEvent;
-    
-    final prefs = await SharedPreferences.getInstance();
+
+    final prefs = await _getPrefs();
     final int? diskBaseline = prefs.getInt('shadow_step_baseline');
 
     if (baseline != null) {
@@ -55,15 +72,13 @@ class StepService {
 
     if (_baseline == null || _baseline == 0) {
       _baseline = raw;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt('shadow_step_baseline', raw);
+      await _persistBaselineIfNeeded(raw);
       return;
     }
 
     if (raw < _baseline!) {
       _baseline = raw;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt('shadow_step_baseline', raw);
+      await _persistBaselineIfNeeded(raw);
       return;
     }
 
@@ -71,8 +86,7 @@ class StepService {
     if (delta <= 0) return;
 
     _baseline = raw;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('shadow_step_baseline', raw);
+    await _persistBaselineIfNeeded(raw);
 
     if (delta > 50000) {
       dlog("Saut de pas suspect ignoré : $delta");

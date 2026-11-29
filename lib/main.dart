@@ -70,10 +70,37 @@ Future<void> _ensureSilentFirebaseAuth() async {
     if (FirebaseAuth.instance.currentUser == null) {
       await FirebaseAuth.instance
           .signInAnonymously()
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 3));
     }
   } catch (e) {
     debugPrint("Avertissement Auth Anonyme Silencieuse: $e");
+  }
+}
+
+Future<void> _initSecondaryBackgroundServices(bool introAlreadyDone) async {
+  try {
+    await CerberusBackgroundService.initialize();
+    await CerberusBackgroundService.startPeriodicCheck();
+  } catch (_) {}
+
+  try {
+    await NotificationService.init();
+  } catch (_) {}
+
+  try {
+    await MidnightExecutor.init();
+  } catch (_) {}
+
+  if (introAlreadyDone) {
+    try {
+      await NotificationService.updateTrackingNotification(
+        "Le Système veille.",
+        "Suivi des pas et de la Forge actifs",
+        color: const Color(0xFF00E5FF),
+        progress: 0,
+        maxProgress: 100,
+      );
+    } catch (_) {}
   }
 }
 
@@ -87,10 +114,8 @@ void main() async {
 
     if (!skipFirebaseWeb) {
       try {
-        await Firebase.initializeApp(
-          options: _shadowBurnFirebaseOptions,
-        );
-        await _ensureSilentFirebaseAuth();
+        await Firebase.initializeApp(options: _shadowBurnFirebaseOptions);
+        unawaited(_ensureSilentFirebaseAuth());
       } catch (e) {
         debugPrint("Erreur initialisation Firebase Web: $e");
       }
@@ -101,18 +126,11 @@ void main() async {
   }
 
   try {
-    await Firebase.initializeApp(
-      options: _shadowBurnFirebaseOptions,
-    );
-    await _ensureSilentFirebaseAuth();
+    await Firebase.initializeApp(options: _shadowBurnFirebaseOptions);
+    unawaited(_ensureSilentFirebaseAuth());
   } catch (e) {
     debugPrint("Erreur initialisation Firebase Android: $e");
   }
-
-  try {
-    await CerberusBackgroundService.initialize();
-    await CerberusBackgroundService.startPeriodicCheck();
-  } catch (_) {}
 
   final prefs = await SharedPreferences.getInstance();
   final bool introAlreadyDone = prefs.getBool('has_completed_intro') ?? false;
@@ -164,25 +182,7 @@ void main() async {
     } catch (_) {}
   }
 
-  try {
-    await NotificationService.init();
-  } catch (_) {}
-
-  try {
-    await MidnightExecutor.init();
-  } catch (_) {}
-
-  if (introAlreadyDone) {
-    try {
-      await NotificationService.updateTrackingNotification(
-        "Le Système veille.",
-        "Suivi des pas et de la Forge actifs",
-        color: const Color(0xFF00E5FF),
-        progress: 0,
-        maxProgress: 100,
-      );
-    } catch (_) {}
-  }
+  unawaited(_initSecondaryBackgroundServices(introAlreadyDone));
 
   runApp(
     MultiProvider(
@@ -311,7 +311,7 @@ class _ShadowBurnAppState extends State<ShadowBurnApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _setupMethodCallHandler();
-    _handleIncomingIntent();
+    unawaited(_handleIncomingIntent());
     _checkWebProSuccessUrl();
   }
 
@@ -325,8 +325,8 @@ class _ShadowBurnAppState extends State<ShadowBurnApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _handleIncomingIntent();
-      _silentCheckHardwarePurchase();
+      unawaited(_handleIncomingIntent());
+      unawaited(_silentCheckHardwarePurchase());
     }
   }
 
@@ -689,12 +689,13 @@ class _RootPermissionGatewayState extends State<RootPermissionGateway>
   bool _isLoading = true;
   bool _hasAllPermissions = false;
   bool _hasCompletedIntro = false;
+  bool _isEvaluating = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _evaluateGate();
+    unawaited(_evaluateGate());
   }
 
   @override
@@ -706,61 +707,70 @@ class _RootPermissionGatewayState extends State<RootPermissionGateway>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _evaluateGate();
+      unawaited(_evaluateGate());
     }
   }
 
   Future<void> _evaluateGate() async {
-    final prefs = await SharedPreferences.getInstance();
-    final bool introDone = kForceIntroOnBoot
-        ? false
-        : (prefs.getBool('has_completed_intro') ?? false);
+    if (_isEvaluating) return;
+    _isEvaluating = true;
 
-    final PermissionStatus overlay = await Permission.systemAlertWindow.status;
-    final PermissionStatus activity = await Permission.activityRecognition.status;
-
-    bool notifsGranted = false;
     try {
-      final bool? resNotifs =
-          await _platform.invokeMethod<bool>('checkAllNotificationsEnabled');
-      notifsGranted = resNotifs ?? false;
-    } catch (_) {
-      final PermissionStatus notifs = await Permission.notification.status;
-      notifsGranted = notifs.isGranted;
+      final prefs = await SharedPreferences.getInstance();
+      final bool introDone = kForceIntroOnBoot
+          ? false
+          : (prefs.getBool('has_completed_intro') ?? false);
+
+      final statuses = await Future.wait<PermissionStatus>([
+        Permission.systemAlertWindow.status,
+        Permission.activityRecognition.status,
+      ]);
+
+      bool notifsGranted = false;
+      try {
+        final bool? resNotifs =
+            await _platform.invokeMethod<bool>('checkAllNotificationsEnabled');
+        notifsGranted = resNotifs ?? false;
+      } catch (_) {
+        final PermissionStatus notifs = await Permission.notification.status;
+        notifsGranted = notifs.isGranted;
+      }
+
+      bool usageStatsGranted = false;
+      try {
+        final bool? resUsage =
+            await _platform.invokeMethod<bool>('checkUsagePermission');
+        usageStatsGranted = resUsage ?? false;
+      } catch (_) {
+        usageStatsGranted = false;
+      }
+
+      bool batteryGranted = false;
+      try {
+        final bool? resBattery =
+            await _platform.invokeMethod<bool>('checkBatteryOptimizations');
+        batteryGranted = resBattery ?? false;
+      } catch (_) {
+        final PermissionStatus batteryStatus =
+            await Permission.ignoreBatteryOptimizations.status;
+        batteryGranted = batteryStatus.isGranted;
+      }
+
+      final bool allGranted = statuses[0].isGranted &&
+          statuses[1].isGranted &&
+          notifsGranted &&
+          usageStatsGranted &&
+          batteryGranted;
+
+      if (!mounted) return;
+      setState(() {
+        _hasAllPermissions = allGranted;
+        _hasCompletedIntro = introDone;
+        _isLoading = false;
+      });
+    } finally {
+      _isEvaluating = false;
     }
-
-    bool usageStatsGranted = false;
-    try {
-      final bool? resUsage =
-          await _platform.invokeMethod<bool>('checkUsagePermission');
-      usageStatsGranted = resUsage ?? false;
-    } catch (_) {
-      usageStatsGranted = false;
-    }
-
-    bool batteryGranted = false;
-    try {
-      final bool? resBattery =
-          await _platform.invokeMethod<bool>('checkBatteryOptimizations');
-      batteryGranted = resBattery ?? false;
-    } catch (_) {
-      final PermissionStatus batteryStatus =
-          await Permission.ignoreBatteryOptimizations.status;
-      batteryGranted = batteryStatus.isGranted;
-    }
-
-    final bool allGranted = overlay.isGranted &&
-        activity.isGranted &&
-        notifsGranted &&
-        usageStatsGranted &&
-        batteryGranted;
-
-    if (!mounted) return;
-    setState(() {
-      _hasAllPermissions = allGranted;
-      _hasCompletedIntro = introDone;
-      _isLoading = false;
-    });
   }
 
   @override
@@ -857,11 +867,11 @@ class _GameWrapperState extends State<GameWrapper> with WidgetsBindingObserver {
     if (!mounted) return;
 
     if (state == AppLifecycleState.resumed) {
-      LockService.cancelEmergencyExemption();
+      unawaited(LockService.cancelEmergencyExemption());
       final game = context.read<GameProvider>();
       if (game.isInPenaltyZone || game.isInDungeon) {
         _lastLockState = true;
-        LockService.lockScreen(force: true);
+        unawaited(LockService.lockScreen(force: true));
       }
     }
   }
@@ -870,9 +880,9 @@ class _GameWrapperState extends State<GameWrapper> with WidgetsBindingObserver {
     if (_lastLockState != shouldLock) {
       _lastLockState = shouldLock;
       if (shouldLock) {
-        LockService.lockScreen(force: true);
+        unawaited(LockService.lockScreen(force: true));
       } else {
-        LockService.unlockScreen(force: true);
+        unawaited(LockService.unlockScreen(force: true));
       }
     }
   }
