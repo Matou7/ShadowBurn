@@ -10,45 +10,40 @@ mixin _LifecycleLogic on _GameBase {
 
     try {
       final String currentHwId = await gp.getUniqueHardwareIdForCheckout();
-      if (currentHwId.trim().isEmpty || currentHwId == 'UNKNOWN_HARDWARE_ID') {
-        return;
-      }
-
       final doc = await FirebaseFirestore.instance
           .collection('pro_licenses')
           .doc(key)
           .get()
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 5));
 
-      if (!doc.exists) {
+      if (!doc.exists || doc.data() == null) {
         await gp.revokeProStatusLocally();
         return;
       }
 
-      final data = doc.data();
-      if (data == null) {
-        await gp.revokeProStatusLocally();
-        return;
-      }
-
+      final data = doc.data()!;
       if (data['revoked'] == true || data['active'] == false) {
         await gp.revokeProStatusLocally();
         return;
       }
 
-      final bool isUsed = data['used'] == true;
-      final String serverUsedBy = (data['used_by'] ?? '').toString().trim();
       final String serverHwId = (data['hardware_id'] ?? '').toString().trim();
+      final String serverUsedBy = (data['used_by'] ?? '').toString().trim();
 
-      if (!isUsed ||
-          serverUsedBy.isEmpty ||
-          serverUsedBy != currentHwId ||
-          (serverHwId.isNotEmpty && serverHwId != currentHwId)) {
-        await gp.revokeProStatusLocally();
-      } else {
-        _isPro = true;
-        _notify();
+      if (currentHwId.trim().isNotEmpty &&
+          currentHwId != 'UNKNOWN_HARDWARE_ID') {
+        if (serverHwId.isNotEmpty && serverHwId != currentHwId) {
+          await gp.revokeProStatusLocally();
+          return;
+        }
+        if (serverUsedBy.isNotEmpty && serverUsedBy != currentHwId) {
+          await gp.revokeProStatusLocally();
+          return;
+        }
       }
+
+      _isPro = true;
+      _notify();
     } on FirebaseException catch (e) {
       if (e.code == 'permission-denied' || e.code == 'not-found') {
         await gp.revokeProStatusLocally();

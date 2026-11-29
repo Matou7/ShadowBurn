@@ -12,7 +12,20 @@
           "package_name": "com.example.shadowburnv2"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "1045603092576-kq7pffr5mlhek0iu4t24iqmqt46hk321.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.shadowburnv2",
+            "certificate_hash": "da8c6f0e5bf2df7df09a875f082b6575c685cd25"
+          }
+        },
+        {
+          "client_id": "1045603092576-klojvprpfmnoikv1aiikauiccfms7m19.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDw6ikhosi0JgxrxB_dTsReeUMCLpcgvmc"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1045603092576-klojvprpfmnoikv1aiikauiccfms7m19.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }

@@ -227,7 +227,7 @@ class _StatsQuestsScreenState extends State<StatsQuestsScreen> {
               game.showOtpRecoveryDialog(context);
             },
             child: const Text(
-              "Déjà acheté ? Restaurer via l'empreinte de l'appareil",
+              "Déjà acheté ? Restaurer via Google + 4 chiffres",
               style: TextStyle(
                   color: Color(0xFF00E5FF),
                   fontSize: 11,

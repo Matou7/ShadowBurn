@@ -1,4 +1,5 @@
 // lib/providers/game_provider.dart
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -155,20 +156,18 @@ class GameProvider extends _GameBase
       final saved = prefs.getString('shadow_user_license_key');
       if (saved != null && saved.trim().isNotEmpty) {
         final cleanKey = saved.trim().toUpperCase();
+        _persistedLicenseKey = cleanKey;
+        _isPro = true;
+        notifyListeners();
+
         final bool stillValid = await _verifyLicenseWithBackend(
           cleanKey,
           allowOfflineCache: true,
           bindOnServer: false,
         );
-        if (stillValid) {
-          _persistedLicenseKey = cleanKey;
-          _isPro = true;
-          notifyListeners();
-        } else {
+        if (!stillValid) {
           await revokeProStatusLocally();
         }
-      } else {
-        await requestHardwareAutoRecovery(silent: true);
       }
     } catch (_) {}
   }
@@ -181,7 +180,7 @@ class GameProvider extends _GameBase
       _isPro = false;
       notifyListeners();
       debugPrint(
-          "[MONARCH SYSTEM] Rétrogradation forcée vers le plan Free : Licence révoquée ou non liée.");
+          "[MONARCH SYSTEM] Rétrogradation vers le plan Free : Licence invalide ou révoquée.");
     } catch (_) {}
   }
 
@@ -252,26 +251,39 @@ class GameProvider extends _GameBase
     String? proof,
   }) async {
     try {
-      final String hwId = await getUniqueHardwareIdForCheckout();
-      String? foundKey = await AuthRecoveryService.fetchKeyForHardware(hwId);
-
-      if ((foundKey == null || foundKey.trim().isEmpty) &&
-          email != null &&
-          email.trim().isNotEmpty &&
-          proof != null &&
-          proof.trim().isNotEmpty) {
-        foundKey = await AuthRecoveryService.recoverKeySecurely(
-          email: email,
-          proof: proof,
-          newHardwareId: hwId,
-        );
+      final String candidateLast4 =
+          AuthRecoveryService.normalizeDigits4(proof ?? '');
+      if (candidateLast4.length != 4) {
+        return false;
       }
 
-      if (foundKey != null && foundKey.trim().isNotEmpty) {
-        return await activateProKey(foundKey.trim().toUpperCase());
+      final authRes = await AuthRecoveryService.signInAndGetGoogleToken(
+        forceAccountPicker: true,
+      );
+      if (authRes.token == null || authRes.token!.trim().isEmpty) {
+        return false;
+      }
+
+      final String hwId = await getUniqueHardwareIdForCheckout();
+      final FirebaseLicenseRestoreResult res =
+          await AuthRecoveryService.restoreLicenseWithGoogleAndRender(
+        googleToken: authRes.token!,
+        cardLast4: candidateLast4,
+        hardwareId: hwId,
+        optionalLicenseKey:
+            (email != null && email.trim().isNotEmpty) ? email.trim() : null,
+        userName: _username,
+      );
+
+      if (res.success &&
+          res.licenseKey != null &&
+          res.licenseKey!.trim().isNotEmpty) {
+        await saveLicenseLocally(res.licenseKey!.trim().toUpperCase());
+        await _forceSaveRealDisk();
+        return true;
       }
     } catch (e) {
-      debugPrint("[AUTH_TRACE] Erreur lors de la récupération : $e");
+      debugPrint("[GOOGLE_AUTO_RECOVERY] Erreur : $e");
     }
     return false;
   }
@@ -285,38 +297,22 @@ class GameProvider extends _GameBase
     if (cleanKey.trim().isEmpty ||
         hwId.trim().isEmpty ||
         hwId == 'UNKNOWN_HARDWARE_ID') {
-      return false;
+      return allowOfflineCache;
     }
 
     try {
       final colRef = FirebaseFirestore.instance.collection('pro_licenses');
-      var targetDocRef = colRef.doc(cleanKey);
-
-      final directCheck =
-          await targetDocRef.get().timeout(const Duration(seconds: 6));
-      if (!directCheck.exists) {
-        final querySnap =
-            await colRef.where('key', isEqualTo: cleanKey).limit(1).get();
-        if (querySnap.docs.isEmpty) {
-          return false;
-        }
-        targetDocRef = querySnap.docs.first.reference;
-      }
+      final targetDocRef = colRef.doc(cleanKey);
 
       if (!bindOnServer) {
-        final snap = await targetDocRef.get().timeout(const Duration(seconds: 6));
-        if (!snap.exists) {
+        final snap =
+            await targetDocRef.get().timeout(const Duration(seconds: 6));
+        if (!snap.exists || snap.data() == null) {
           return false;
         }
-        final rawData = snap.data();
-        final Map<String, dynamic> data = rawData != null
-            ? Map<String, dynamic>.of(rawData)
-            : <String, dynamic>{};
+        final Map<String, dynamic> data = Map<String, dynamic>.of(snap.data()!);
 
         if (data['revoked'] == true || data['active'] == false) {
-          return false;
-        }
-        if (data['used'] != true) {
           return false;
         }
 
@@ -333,14 +329,12 @@ class GameProvider extends _GameBase
 
       await FirebaseFirestore.instance.runTransaction((transaction) async {
         final snapshot = await transaction.get(targetDocRef);
-        if (!snapshot.exists) {
+        if (!snapshot.exists || snapshot.data() == null) {
           throw StateError('Licence introuvable.');
         }
 
-        final rawData = snapshot.data();
-        final Map<String, dynamic> data = rawData != null
-            ? Map<String, dynamic>.of(rawData)
-            : <String, dynamic>{};
+        final Map<String, dynamic> data =
+            Map<String, dynamic>.of(snapshot.data()!);
 
         if (data['revoked'] == true || data['active'] == false) {
           throw StateError('Licence révoquée ou inactive.');
@@ -384,14 +378,14 @@ class GameProvider extends _GameBase
       debugPrint('[PRO VALIDATION] Refus : ${e.message}');
       return false;
     } catch (_) {
-      return false;
+      return allowOfflineCache;
     }
   }
 
   @override
   Future<bool> activateProKey(String rawKey) async {
     final String cleanKey = rawKey.trim().toUpperCase();
-    if (cleanKey.isEmpty || cleanKey.length < 8) return false;
+    if (cleanKey.isEmpty || cleanKey.length < 4) return false;
 
     if (cleanKey == "FREE" || cleanKey == "RESET-PRO") {
       await revokeProStatusLocally();
@@ -415,8 +409,9 @@ class GameProvider extends _GameBase
   Future<void> showOtpRecoveryDialog(BuildContext context) async {
     bool isLoading = false;
     String feedback = "";
-    final emailController = TextEditingController();
-    final proofController = TextEditingController();
+    String? googleToken;
+    String? googleEmail;
+    final cardLast4Controller = TextEditingController();
 
     await showDialog(
       context: context,
@@ -424,6 +419,9 @@ class GameProvider extends _GameBase
       builder: (ctx) {
         return StatefulBuilder(
           builder: (dialogCtx, setDialogState) {
+            final bool googleReady =
+                googleToken != null && googleToken!.trim().isNotEmpty;
+
             return AlertDialog(
               backgroundColor: const Color(0xFF121217),
               shape: RoundedRectangleBorder(
@@ -436,7 +434,7 @@ class GameProvider extends _GameBase
                   SizedBox(width: 10),
                   Flexible(
                     child: Text(
-                      "RESTAURATION SÉCURISÉE",
+                      "RESTAURATION GOOGLE + CARTE",
                       style: TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
@@ -453,32 +451,69 @@ class GameProvider extends _GameBase
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      "• Même appareil : cliquez directement sur Restaurer.\n• Nouvel appareil / Réinstallation : entrez votre e-mail Stripe ET votre clé (ou les 4 derniers chiffres de la carte).",
+                      "Connectez votre compte Google et entrez les 4 derniers chiffres de la carte (sans clé obligatoire).",
                       style: TextStyle(
                           color: Colors.white70, fontSize: 12, height: 1.4),
                     ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: emailController,
-                      keyboardType: TextInputType.emailAddress,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      decoration: const InputDecoration(
-                        labelText: "E-mail Stripe (si nouvel appareil)",
-                        labelStyle:
-                            TextStyle(color: Colors.white38, fontSize: 11),
-                        enabledBorder: UnderlineInputBorder(
-                            borderSide: BorderSide(color: Color(0xFF00E5FF))),
-                        focusedBorder: UnderlineInputBorder(
-                            borderSide: BorderSide(color: Color(0xFF00FF66))),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: isLoading
+                          ? null
+                          : () async {
+                              setDialogState(() {
+                                isLoading = true;
+                                googleToken = null;
+                                googleEmail = null;
+                                feedback = "Sélection du compte Google...";
+                              });
+                              final authRes = await AuthRecoveryService
+                                  .signInAndGetGoogleToken(
+                                forceAccountPicker: true,
+                              );
+                              if (!dialogCtx.mounted) return;
+                              setDialogState(() {
+                                isLoading = false;
+                                if (authRes.token != null &&
+                                    authRes.token!.isNotEmpty) {
+                                  googleToken = authRes.token;
+                                  googleEmail = authRes.email;
+                                  feedback =
+                                      "SUCCÈS : Compte ${authRes.email ?? 'Google'} lié.";
+                                } else {
+                                  feedback = authRes.error ??
+                                      "REFUSÉ : Connexion Google annulée.";
+                                }
+                              });
+                            },
+                      icon: Icon(
+                        googleReady
+                            ? Icons.swap_horiz
+                            : Icons.account_circle,
+                        color: googleReady
+                            ? const Color(0xFF00FF66)
+                            : const Color(0xFF00E5FF),
+                      ),
+                      label: Text(
+                        googleReady
+                            ? "${googleEmail ?? 'GOOGLE LIÉ'} (CHANGER)"
+                            : "CONNEXION GOOGLE",
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11),
                       ),
                     ),
                     const SizedBox(height: 10),
                     TextField(
-                      controller: proofController,
-                      textCapitalization: TextCapitalization.characters,
+                      controller: cardLast4Controller,
+                      keyboardType: TextInputType.number,
+                      maxLength: 4,
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(4),
+                      ],
                       style: const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: const InputDecoration(
-                        labelText: "Clé Pro OU 4 derniers chiffres carte",
+                        counterText: "",
+                        labelText: "4 derniers chiffres de la carte",
                         labelStyle:
                             TextStyle(color: Colors.white38, fontSize: 11),
                         enabledBorder: UnderlineInputBorder(
@@ -488,7 +523,7 @@ class GameProvider extends _GameBase
                       ),
                     ),
                     if (feedback.isNotEmpty) ...[
-                      const SizedBox(height: 15),
+                      const SizedBox(height: 14),
                       Text(
                         feedback,
                         style: TextStyle(
@@ -518,22 +553,51 @@ class GameProvider extends _GameBase
                   onPressed: isLoading
                       ? null
                       : () async {
+                          final last4 = AuthRecoveryService.normalizeDigits4(
+                              cardLast4Controller.text);
+                          if (!googleReady) {
+                            setDialogState(() {
+                              feedback =
+                                  "REFUSÉ : Connectez d'abord votre compte Google.";
+                            });
+                            return;
+                          }
+                          if (last4.length != 4) {
+                            setDialogState(() {
+                              feedback =
+                                  "REFUSÉ : Entrez les 4 derniers chiffres.";
+                            });
+                            return;
+                          }
+
                           setDialogState(() {
                             isLoading = true;
-                            feedback = "Vérification cryptographique...";
+                            feedback = "Vérification Render...";
                           });
 
-                          final success = await requestHardwareAutoRecovery(
-                            email: emailController.text,
-                            proof: proofController.text,
+                          final hwId = await getUniqueHardwareIdForCheckout();
+                          final res = await AuthRecoveryService
+                              .restoreLicenseWithGoogleAndRender(
+                            googleToken: googleToken!,
+                            cardLast4: last4,
+                            hardwareId: hwId,
+                            userName: _username,
                           );
+
+                          if (res.success &&
+                              res.licenseKey != null &&
+                              res.licenseKey!.trim().isNotEmpty) {
+                            await saveLicenseLocally(
+                                res.licenseKey!.trim().toUpperCase());
+                            await _forceSaveRealDisk();
+                          }
 
                           if (!dialogCtx.mounted) return;
                           setDialogState(() {
                             isLoading = false;
-                            if (success) {
+                            if (res.success) {
                               feedback =
-                                  "SUCCÈS : Licence vérifiée et transférée !";
+                                  "SUCCÈS : Licence vérifiée et activée !";
                               Future.delayed(const Duration(seconds: 1), () {
                                 if (dialogCtx.mounted &&
                                     Navigator.canPop(dialogCtx)) {
@@ -541,8 +605,7 @@ class GameProvider extends _GameBase
                                 }
                               });
                             } else {
-                              feedback =
-                                  "REFUSÉ : Vérifiez l'e-mail et la clé (ou 4 chiffres carte).";
+                              feedback = "REFUSÉ : ${res.message}";
                             }
                           });
                         },

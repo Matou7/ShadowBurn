@@ -1,30 +1,30 @@
 // lib/services/auth_recovery_service.dart
 
 import 'dart:async';
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:http/http.dart' as http;
 
 class FirebaseLicenseRestoreResult {
   final bool success;
   final String? licenseKey;
+  final String? googleEmail;
   final String message;
 
   const FirebaseLicenseRestoreResult({
     required this.success,
     this.licenseKey,
+    this.googleEmail,
     required this.message,
   });
 }
 
 class AuthRecoveryService {
-  static const List<String> _cardLast4CandidateFields = <String>[
-    'card_last4',
-    'cardLast4',
-    'last4',
-    'card_last_4',
-    'payment_last4',
-    'stripe_last4',
-  ];
+  static const String _restoreRenderUrl =
+      "https://shadowburn-webhook.onrender.com/api/restore-pro-google";
 
   static String normalizeDigits4(String raw) {
     final digitsOnly = raw.replaceAll(RegExp(r'[^0-9]'), '');
@@ -35,20 +35,169 @@ class AuthRecoveryService {
   }
 
   static String _extractCardLast4FromDoc(Map<String, dynamic> data) {
-    for (final field in _cardLast4CandidateFields) {
-      final dynamic val = data[field];
-      if (val != null) {
-        final normalized = normalizeDigits4(val.toString().trim());
-        if (normalized.length == 4) {
-          return normalized;
-        }
-      }
-    }
-    return '';
+    final dynamic val = data['card_last4'];
+    if (val == null) return '';
+    final normalized = normalizeDigits4(val.toString().trim());
+    return normalized.length == 4 ? normalized : '';
   }
 
-  /// Restaure et lie une licence Pro existante directement via Cloud Firestore,
-  /// en vérifiant les 4 derniers chiffres de la carte enregistrés sur la licence.
+  static Future<({String? token, String? email, String? error})>
+      signInAndGetGoogleToken({bool forceAccountPicker = true}) async {
+    try {
+      final GoogleSignIn signIn = GoogleSignIn(scopes: ['email', 'profile']);
+
+      if (forceAccountPicker) {
+        try {
+          await signIn.signOut();
+        } catch (_) {}
+        try {
+          await FirebaseAuth.instance.signOut();
+        } catch (_) {}
+      }
+
+      final GoogleSignInAccount? account = await signIn.signIn();
+      if (account == null) {
+        return (
+          token: null,
+          email: null,
+          error: "Connexion Google annulée.",
+        );
+      }
+
+      final GoogleSignInAuthentication googleAuth = await account.authentication;
+      String? tokenToSend = googleAuth.idToken;
+
+      try {
+        if (googleAuth.accessToken != null || googleAuth.idToken != null) {
+          final credential = GoogleAuthProvider.credential(
+            accessToken: googleAuth.accessToken,
+            idToken: googleAuth.idToken,
+          );
+          final userCred =
+              await FirebaseAuth.instance.signInWithCredential(credential);
+          final String? fbIdToken = await userCred.user?.getIdToken(true);
+          if (fbIdToken != null && fbIdToken.isNotEmpty) {
+            tokenToSend = fbIdToken;
+          }
+        }
+      } catch (e) {
+        debugPrint("[GOOGLE_FIREBASE_AUTH_WARN] $e");
+      }
+
+      if (tokenToSend == null || tokenToSend.trim().isEmpty) {
+        return (
+          token: null,
+          email: account.email,
+          error: "Impossible d'obtenir le token du compte Google.",
+        );
+      }
+
+      return (
+        token: tokenToSend,
+        email: account.email.trim().toLowerCase(),
+        error: null,
+      );
+    } catch (e) {
+      debugPrint("[GOOGLE_SIGN_IN_ERROR] $e");
+      return (
+        token: null,
+        email: null,
+        error: "Erreur lors de la connexion Google : $e",
+      );
+    }
+  }
+
+  static Future<FirebaseLicenseRestoreResult> restoreLicenseWithGoogleAndRender({
+    required String googleToken,
+    required String cardLast4,
+    required String hardwareId,
+    String? optionalLicenseKey,
+    String userName = '',
+  }) async {
+    final String cleanToken = googleToken.trim();
+    final String cleanLast4 = normalizeDigits4(cardLast4);
+    final String cleanHw = hardwareId.trim();
+    final String cleanKey = (optionalLicenseKey ?? '').trim().toUpperCase();
+
+    if (cleanToken.isEmpty) {
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Authentification Google requise.",
+      );
+    }
+
+    if (cleanLast4.length != 4) {
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Entrez exactement les 4 derniers chiffres de la carte.",
+      );
+    }
+
+    if (cleanHw.isEmpty || cleanHw == 'UNKNOWN_HARDWARE_ID') {
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Identifiant d'appareil indisponible.",
+      );
+    }
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse(_restoreRenderUrl),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({
+              "google_token": cleanToken,
+              "card_last4": cleanLast4,
+              "hardware_id": cleanHw,
+              "license_key": cleanKey.isEmpty ? null : cleanKey,
+              "user_name": userName.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+
+      if (response.statusCode == 200) {
+        final Map<String, dynamic> body =
+            jsonDecode(response.body) as Map<String, dynamic>;
+        final String returnedKey =
+            (body['key'] ?? cleanKey).toString().trim().toUpperCase();
+        return FirebaseLicenseRestoreResult(
+          success: true,
+          licenseKey: returnedKey.isNotEmpty ? returnedKey : null,
+          message: (body['message'] ?? "Licence Pro restaurée via Render.")
+              .toString(),
+        );
+      }
+
+      String detailMsg = "Restauration refusée par le serveur Render.";
+      try {
+        final Map<String, dynamic> errBody =
+            jsonDecode(response.body) as Map<String, dynamic>;
+        if (errBody['detail'] != null) {
+          detailMsg = errBody['detail'].toString();
+        }
+      } catch (_) {}
+
+      return FirebaseLicenseRestoreResult(
+        success: false,
+        message: detailMsg,
+      );
+    } catch (e) {
+      debugPrint("[RENDER_RESTORE_FALLBACK] $e");
+      if (cleanKey.isNotEmpty) {
+        return restoreLicenseFromFirebase(
+          licenseKey: cleanKey,
+          cardLast4: cleanLast4,
+          hardwareId: cleanHw,
+          userName: userName,
+        );
+      }
+      return const FirebaseLicenseRestoreResult(
+        success: false,
+        message: "Serveur Render indisponible ou injoignable.",
+      );
+    }
+  }
+
   static Future<FirebaseLicenseRestoreResult> restoreLicenseFromFirebase({
     required String licenseKey,
     required String cardLast4,
@@ -82,19 +231,34 @@ class AuthRecoveryService {
 
     try {
       final colRef = FirebaseFirestore.instance.collection('pro_licenses');
-      final docRef = colRef.doc(cleanKey);
+      var docRef = colRef.doc(cleanKey);
 
-      final DocumentSnapshot> initialSnap =
-          await docRef.get().timeout(const Duration(seconds: 7));
+      var initialSnap = await docRef.get().timeout(const Duration(seconds: 7));
 
       if (!initialSnap.exists || initialSnap.data() == null) {
-        return const FirebaseLicenseRestoreResult(
-          success: false,
-          message: "Licence introuvable dans Firebase.",
-        );
+        final querySnap = await colRef
+            .where('key', isEqualTo: cleanKey)
+            .limit(1)
+            .get()
+            .timeout(const Duration(seconds: 7));
+        if (querySnap.docs.isEmpty) {
+          return const FirebaseLicenseRestoreResult(
+            success: false,
+            message: "Licence introuvable dans Firebase.",
+          );
+        }
+        docRef = querySnap.docs.first.reference;
+        initialSnap = await docRef.get().timeout(const Duration(seconds: 7));
+        if (!initialSnap.exists || initialSnap.data() == null) {
+          return const FirebaseLicenseRestoreResult(
+            success: false,
+            message: "Licence introuvable dans Firebase.",
+          );
+        }
       }
 
-      final Map<String, dynamic> initialData = initialSnap.data()!;
+      final Map<String, dynamic> initialData =
+          Map<String, dynamic>.from(initialSnap.data()!);
       if (initialData['revoked'] == true || initialData['active'] == false) {
         return const FirebaseLicenseRestoreResult(
           success: false,
@@ -103,30 +267,22 @@ class AuthRecoveryService {
       }
 
       final String storedLast4 = _extractCardLast4FromDoc(initialData);
-      if (storedLast4.isEmpty) {
+      if (storedLast4.isEmpty || storedLast4 != cleanLast4) {
         return const FirebaseLicenseRestoreResult(
           success: false,
           message:
-              "Aucun numéro de carte (4 derniers chiffres) n'est associé à cette licence dans Firebase.",
-        );
-      }
-
-      if (storedLast4 != cleanLast4) {
-        return const FirebaseLicenseRestoreResult(
-          success: false,
-          message:
-              "Les 4 derniers chiffres de la carte ne correspondent pas à cette licence.",
+              "Les 4 derniers chiffres de la carte ne correspondent pas.",
         );
       }
 
       await FirebaseFirestore.instance.runTransaction((transaction) async {
-        final DocumentSnapshot> txSnap =
-            await transaction.get(docRef);
+        final txSnap = await transaction.get(docRef);
         if (!txSnap.exists || txSnap.data() == null) {
           throw StateError("Licence introuvable.");
         }
 
-        final Map<String, dynamic> txData = txSnap.data()!;
+        final Map<String, dynamic> txData =
+            Map<String, dynamic>.from(txSnap.data()!);
         if (txData['revoked'] == true || txData['active'] == false) {
           throw StateError("Licence révoquée ou inactive.");
         }
@@ -139,11 +295,8 @@ class AuthRecoveryService {
         final int nowMs = DateTime.now().millisecondsSinceEpoch;
         final Map<String, dynamic> updates = <String, dynamic>{
           'used': true,
-          'active': true,
-          'revoked': false,
           'hardware_id': cleanHw,
           'used_by': cleanHw,
-          'restored_at_ms': nowMs,
           'last_verified_ms': nowMs,
           'used_at': txData['used_at'] ?? FieldValue.serverTimestamp(),
           'activated_at_ms': txData['activated_at_ms'] ?? nowMs,
@@ -172,7 +325,7 @@ class AuthRecoveryService {
         message: "Délai dépassé lors de la connexion à Firebase.",
       );
     } on FirebaseException catch (e) {
-      debugPrint("[FIREBASE_RESTORE] ${e.code}: ${e.message}");
+      debugPrint("[FIREBASE_RESTORE] ${e.code}:${e.message}");
       return FirebaseLicenseRestoreResult(
         success: false,
         message: "Erreur Firebase (${e.code}). Vérifiez votre connexion.",
