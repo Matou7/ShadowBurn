@@ -18,7 +18,11 @@ class LoadedSave {
 class StorageService {
   static const String _mainKey = 'save_v3';
   static const String keyGodModeSave = 'save_godmode';
-  static const List<String> _backupKeys = ['save_v3_bak1', 'save_v3_bak2', 'save_v3_bak3'];
+  static const List<String> _backupKeys = [
+    'save_v3_bak1',
+    'save_v3_bak2',
+    'save_v3_bak3'
+  ];
   static const String _backupStampKey = 'save_v3_bak_stamp';
   static const Duration _backupEvery = Duration(hours: 6);
 
@@ -141,7 +145,11 @@ class StorageService {
       };
     } catch (e) {
       dlog("Erreur readPenaltyState : $e");
-      return <String, dynamic>{'active': false, 'squatsDone': 0, 'squatsGoal': 100};
+      return <String, dynamic>{
+        'active': false,
+        'squatsDone': 0,
+        'squatsGoal': 100
+      };
     }
   }
 

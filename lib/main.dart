@@ -17,6 +17,7 @@ import 'services/lock_service.dart';
 import 'services/storage_service.dart';
 import 'services/sandbox_manager.dart';
 import 'services/midnight_executor.dart';
+import 'services/cerberus_background_service.dart';
 
 import 'screens/stats_quests_screen.dart';
 import 'screens/inventory_dungeon_screen.dart';
@@ -108,6 +109,11 @@ void main() async {
     debugPrint("Erreur initialisation Firebase Android: $e");
   }
 
+  try {
+    await CerberusBackgroundService.initialize();
+    await CerberusBackgroundService.startPeriodicCheck();
+  } catch (_) {}
+
   final prefs = await SharedPreferences.getInstance();
   final bool introAlreadyDone = prefs.getBool('has_completed_intro') ?? false;
 
@@ -155,10 +161,6 @@ void main() async {
   if (shouldLockAtBoot) {
     try {
       await LockService.lockScreen(force: true);
-    } catch (_) {}
-  } else {
-    try {
-      await LockService.unlockScreen(force: true);
     } catch (_) {}
   }
 
@@ -836,7 +838,7 @@ class GameWrapper extends StatefulWidget {
 }
 
 class _GameWrapperState extends State<GameWrapper> with WidgetsBindingObserver {
-  bool _lastLockState = false;
+  bool? _lastLockState;
 
   @override
   void initState() {
@@ -858,13 +860,14 @@ class _GameWrapperState extends State<GameWrapper> with WidgetsBindingObserver {
       LockService.cancelEmergencyExemption();
       final game = context.read<GameProvider>();
       if (game.isInPenaltyZone || game.isInDungeon) {
+        _lastLockState = true;
         LockService.lockScreen(force: true);
       }
     }
   }
 
   void _syncNativeLock(bool shouldLock) {
-    if (shouldLock != _lastLockState) {
+    if (_lastLockState != shouldLock) {
       _lastLockState = shouldLock;
       if (shouldLock) {
         LockService.lockScreen(force: true);

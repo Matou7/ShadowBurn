@@ -20,12 +20,11 @@ class LockService {
     try {
       await _primaryChannel.invokeMethod(method, arguments);
     } on PlatformException catch (e) {
-      debugPrint("LockService [$method] primary error:${e.message}");
+      debugPrint("LockService [$method] primary error: ${e.message}");
       try {
         await _legacyChannel.invokeMethod(method, arguments);
       } on PlatformException catch (legacyError) {
-        debugPrint(
-            "LockService [$method] legacy error:${legacyError.message}");
+        debugPrint("LockService [$method] legacy error: ${legacyError.message}");
         rethrow;
       }
     } catch (_) {

@@ -13,8 +13,6 @@ void cerberusCallbackDispatcher() {
       final penaltyState = await StorageService.readPenaltyState();
       if (penaltyState['active'] == true) {
         await LockService.lockScreen(force: true);
-      } else {
-        await LockService.unlockScreen(force: true);
       }
     } catch (_) {}
     return Future.value(true);

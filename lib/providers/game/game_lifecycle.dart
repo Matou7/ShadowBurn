@@ -121,7 +121,9 @@ mixin _LifecycleLogic on _GameBase {
         squatsGoal: 100,
       );
       await SandboxManager.clearNativePenalty();
-      await LockService.unlockScreen(force: true);
+      if (_activeDungeon == null) {
+        await LockService.unlockScreen(force: true);
+      }
     }
 
     _steps.configure(baseline: baseline, onEvent: _onSteps);
@@ -260,7 +262,7 @@ mixin _LifecycleLogic on _GameBase {
           squatsGoal: _kPenaltyGoal,
         );
         LockService.lockScreen(force: true);
-      } else {
+      } else if (_activeDungeon == null) {
         LockService.unlockScreen(force: true);
       }
       _notify();

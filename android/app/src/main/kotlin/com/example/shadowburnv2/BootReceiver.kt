@@ -19,52 +19,54 @@ class BootReceiver : BroadcastReceiver() {
             currentAction == "ACTION_CERBERUS_RESURRECT"
         ) {
             try {
-                if (CoreWatcherService.isPenaltyActiveInPrefs(context)) {
-                    val resurrectionIntent = Intent(context, BootReceiver::class.java).apply {
-                        action = "ACTION_CERBERUS_RESURRECT"
-                    }
+                if (!CoreWatcherService.isPenaltyActiveInPrefs(context)) {
+                    return
+                }
 
-                    val pFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                val watcherServiceIntent = Intent(context, CoreWatcherService::class.java)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(watcherServiceIntent)
                     } else {
-                        PendingIntent.FLAG_UPDATE_CURRENT
+                        context.startService(watcherServiceIntent)
                     }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
 
-                    val broadcastPendingIntent = PendingIntent.getBroadcast(
-                        context,
-                        9999,
-                        resurrectionIntent,
-                        pFlags
-                    )
-                    val alarmManagerService =
-                        context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                val resurrectionIntent = Intent(context, BootReceiver::class.java).apply {
+                    action = "ACTION_CERBERUS_RESURRECT"
+                }
 
-                    if (alarmManagerService != null) {
-                        val triggerEpochTime = System.currentTimeMillis() + 15000L
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            alarmManagerService.setExactAndAllowWhileIdle(
-                                AlarmManager.RTC_WAKEUP,
-                                triggerEpochTime,
-                                broadcastPendingIntent
-                            )
-                        } else {
-                            alarmManagerService.setExact(
-                                AlarmManager.RTC_WAKEUP,
-                                triggerEpochTime,
-                                broadcastPendingIntent
-                            )
-                        }
-                    }
+                val pFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
 
-                    val watcherServiceIntent = Intent(context, CoreWatcherService::class.java)
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            context.startForegroundService(watcherServiceIntent)
-                        } else {
-                            context.startService(watcherServiceIntent)
-                        }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
+                val broadcastPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    9999,
+                    resurrectionIntent,
+                    pFlags
+                )
+                val alarmManagerService =
+                    context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+
+                if (alarmManagerService != null) {
+                    val triggerEpochTime = System.currentTimeMillis() + 25000L
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarmManagerService.setExactAndAllowWhileIdle(
+                            AlarmManager.RTC_WAKEUP,
+                            triggerEpochTime,
+                            broadcastPendingIntent
+                        )
+                    } else {
+                        alarmManagerService.setExact(
+                            AlarmManager.RTC_WAKEUP,
+                            triggerEpochTime,
+                            broadcastPendingIntent
+                        )
                     }
                 }
             } catch (exception: Exception) {

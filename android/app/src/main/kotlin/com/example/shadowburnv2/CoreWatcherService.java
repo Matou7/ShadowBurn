@@ -2,6 +2,7 @@
 
 package com.example.shadowburnv2;
 
+import android.app.ActivityOptions;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -26,19 +27,20 @@ public class CoreWatcherService extends Service {
     private static final String CHANNEL_ID = "CoreWatcherSystemLockChannel";
     private static final int NOTIFICATION_ID = 7777;
     private static final int RESURRECT_REQUEST_CODE = 9999;
-    private static final long PATROL_INTERVAL_MS = 350L;
-    private static final long USAGE_LOOKBACK_MS = 2500L;
+    private static final long PATROL_INTERVAL_MS = 180L;
+    private static final long USAGE_LOOKBACK_MS = 6000L;
     private static final long GRACE_DURATION_MS = 15000L;
-    private static final long ALARM_MIN_INTERVAL_MS = 15000L;
-    private static final long ALARM_DELAY_MS = 16000L;
-    private static final long BRING_COOLDOWN_MS = 900L;
+    private static final long ALARM_MIN_INTERVAL_MS = 20000L;
+    private static final long ALARM_DELAY_MS = 22000L;
+    private static final long BRING_COOLDOWN_MS = 450L;
 
     private PowerManager.WakeLock wakeLock = null;
     private volatile boolean isRunning = false;
+    private volatile boolean isStopping = false;
     private Thread patrolThread = null;
     private long lastAlarmScheduledMs = 0L;
     private long lastBringToFrontMs = 0L;
-    private volatile String lastKnownForegroundPkg = "";
+    private volatile String currentTrackedForegroundPkg = "";
 
     public static volatile long emergencyGraceUntil = 0L;
 
@@ -52,13 +54,11 @@ public class CoreWatcherService extends Service {
         "com.samsung.android.messaging",
         "com.miui.mms",
         "com.android.server.telecom",
+        "com.android.incallui",
+        "com.google.android.incallui",
+        "com.samsung.android.incallui",
         "com.android.contacts",
-        "com.google.android.contacts",
-        "telecom",
-        "dialer",
-        "mms",
-        "messaging",
-        "incallui"
+        "com.google.android.contacts"
     );
 
     public static boolean isPenaltyActiveInPrefs(Context context) {
@@ -75,9 +75,15 @@ public class CoreWatcherService extends Service {
         emergencyGraceUntil = System.currentTimeMillis() + GRACE_DURATION_MS;
         if (context != null) {
             try {
-                Intent graceIntent = new Intent(context, CoreWatcherService.class);
-                graceIntent.setAction("ACTION_EMERGENCY_GRACE");
-                context.startService(graceIntent);
+                if (isPenaltyActiveInPrefs(context)) {
+                    Intent graceIntent = new Intent(context, CoreWatcherService.class);
+                    graceIntent.setAction("ACTION_EMERGENCY_GRACE");
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(graceIntent);
+                    } else {
+                        context.startService(graceIntent);
+                    }
+                }
             } catch (Throwable ignored) {}
         }
     }
@@ -99,42 +105,17 @@ public class CoreWatcherService extends Service {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+        ensureForegroundImmediate();
     }
 
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        String actionVal = (intent != null) ? intent.getAction() : null;
-
-        if ("ACTION_STOP_COREWATCHER".equals(actionVal)) {
-            isRunning = false;
-            emergencyGraceUntil = 0L;
-            cancelAlarmResurrection();
-            releaseWakeLockSafe();
-            stopForeground(true);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
-        if ("ACTION_EMERGENCY_GRACE".equals(actionVal)) {
-            emergencyGraceUntil = System.currentTimeMillis() + GRACE_DURATION_MS;
-            return START_STICKY;
-        }
-
-        if (!isPenaltyActiveInPrefs(this)) {
-            isRunning = false;
-            cancelAlarmResurrection();
-            releaseWakeLockSafe();
-            stopForeground(true);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
+    private void ensureForegroundImmediate() {
         try {
             Intent notificationIntent = new Intent(this, MainActivity.class);
             notificationIntent.setFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK |
                 Intent.FLAG_ACTIVITY_SINGLE_TOP |
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
+                Intent.FLAG_ACTIVITY_NO_ANIMATION
             );
 
             int pendingFlags = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
@@ -149,12 +130,13 @@ public class CoreWatcherService extends Service {
             );
 
             Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("SYSTÈMES : ZONE DE PÉNALITÉ")
-                .setContentText("Le Cerbère surveille les applications tierces.")
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle("CERBÈRE ACTIF")
+                .setContentText("Surveillance du premier plan en cours.")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
-                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
 
@@ -162,7 +144,61 @@ public class CoreWatcherService extends Service {
         } catch (Throwable t) {
             t.printStackTrace();
         }
+    }
 
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureForegroundImmediate();
+        String actionVal = (intent != null) ? intent.getAction() : null;
+
+        if ("ACTION_STOP_COREWATCHER".equals(actionVal)) {
+            stopWatcherCompletely();
+            return START_NOT_STICKY;
+        }
+
+        if ("ACTION_EMERGENCY_GRACE".equals(actionVal)) {
+            emergencyGraceUntil = System.currentTimeMillis() + GRACE_DURATION_MS;
+            if (!isPenaltyActiveInPrefs(this)) {
+                stopWatcherCompletely();
+                return START_NOT_STICKY;
+            }
+            startWatchdogLoop();
+            return START_STICKY;
+        }
+
+        if (!isPenaltyActiveInPrefs(this)) {
+            stopWatcherCompletely();
+            return START_NOT_STICKY;
+        }
+
+        isStopping = false;
+        acquireWakeLockSafe();
+        scheduleAlarmResurrection(false);
+        startWatchdogLoop();
+
+        return START_STICKY;
+    }
+
+    private void stopWatcherCompletely() {
+        isStopping = true;
+        isRunning = false;
+        emergencyGraceUntil = 0L;
+        currentTrackedForegroundPkg = "";
+        if (patrolThread != null) {
+            try {
+                patrolThread.interrupt();
+            } catch (Throwable ignored) {}
+            patrolThread = null;
+        }
+        cancelAlarmResurrection();
+        releaseWakeLockSafe();
+        try {
+            stopForeground(true);
+        } catch (Throwable ignored) {}
+        stopSelf();
+    }
+
+    private void acquireWakeLockSafe() {
         try {
             PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (powerManager != null && (wakeLock == null || !wakeLock.isHeld())) {
@@ -173,11 +209,6 @@ public class CoreWatcherService extends Service {
                 wakeLock.acquire(60L * 60L * 1000L);
             }
         } catch (Throwable ignored) {}
-
-        scheduleAlarmResurrection(false);
-        startWatchdogLoop();
-
-        return START_STICKY;
     }
 
     private void releaseWakeLockSafe() {
@@ -190,7 +221,7 @@ public class CoreWatcherService extends Service {
     }
 
     private void scheduleAlarmResurrection(boolean forceImmediate) {
-        if (!isPenaltyActiveInPrefs(this)) {
+        if (!isPenaltyActiveInPrefs(this) || isStopping) {
             cancelAlarmResurrection();
             return;
         }
@@ -216,7 +247,7 @@ public class CoreWatcherService extends Service {
             AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
 
             if (am != null) {
-                long triggerTime = now + (forceImmediate ? 2000L : ALARM_DELAY_MS);
+                long triggerTime = now + (forceImmediate ? 1500L : ALARM_DELAY_MS);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi);
                 } else {
@@ -252,9 +283,9 @@ public class CoreWatcherService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
+        if (isStopping) return;
         try {
             if (isPenaltyActiveInPrefs(this)) {
-                lastBringToFrontMs = System.currentTimeMillis();
                 scheduleAlarmResurrection(true);
                 Intent restartServiceIntent = new Intent(getApplicationContext(), CoreWatcherService.class);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -263,15 +294,14 @@ public class CoreWatcherService extends Service {
                     getApplicationContext().startService(restartServiceIntent);
                 }
             } else {
-                cancelAlarmResurrection();
-                releaseWakeLockSafe();
+                stopWatcherCompletely();
             }
         } catch (Throwable t) {
             t.printStackTrace();
         }
     }
 
-    private void bringAppToFront() {
+    private void bringAppToFrontInstant() {
         long now = System.currentTimeMillis();
         if ((now - lastBringToFrontMs) < BRING_COOLDOWN_MS) {
             return;
@@ -279,12 +309,18 @@ public class CoreWatcherService extends Service {
         lastBringToFrontMs = now;
         try {
             Intent launchIntent = new Intent(this, MainActivity.class);
-            launchIntent.setFlags(
+            launchIntent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK |
                 Intent.FLAG_ACTIVITY_SINGLE_TOP |
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
+                Intent.FLAG_ACTIVITY_NO_ANIMATION
             );
-            startActivity(launchIntent);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+                ActivityOptions opts = ActivityOptions.makeCustomAnimation(this, 0, 0);
+                startActivity(launchIntent, opts.toBundle());
+            } else {
+                startActivity(launchIntent);
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -298,23 +334,18 @@ public class CoreWatcherService extends Service {
         final String selfPkg = getPackageName();
 
         patrolThread = new Thread(() -> {
-            while (isRunning) {
+            while (isRunning && !isStopping) {
                 try {
                     Thread.sleep(PATROL_INTERVAL_MS);
 
-                    if (!isPenaltyActiveInPrefs(CoreWatcherService.this)) {
-                        cancelAlarmResurrection();
-                        releaseWakeLockSafe();
-                        stopForeground(true);
-                        stopSelf();
+                    if (isStopping || !isPenaltyActiveInPrefs(CoreWatcherService.this)) {
+                        stopWatcherCompletely();
                         break;
                     }
 
                     if (System.currentTimeMillis() < emergencyGraceUntil) {
                         continue;
                     }
-
-                    scheduleAlarmResurrection(false);
 
                     String currentPkg = getForegroundPackageName();
                     if (currentPkg.isEmpty()) {
@@ -327,20 +358,21 @@ public class CoreWatcherService extends Service {
                         continue;
                     }
 
-                    bringAppToFront();
+                    bringAppToFrontInstant();
                 } catch (InterruptedException e) {
                     break;
                 } catch (Throwable ignored) {}
             }
-        }, "CerberusEventWatchdog");
+        }, "CerberusInstantWatchdog");
+        patrolThread.setDaemon(true);
         patrolThread.start();
     }
 
     private boolean isPackageWhitelisted(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
-        String lower = pkg.toLowerCase();
+        String exactOrLower = pkg.toLowerCase();
         for (String allowed : EMERGENCY_WHITELIST) {
-            if (lower.contains(allowed)) {
+            if (exactOrLower.equals(allowed)) {
                 return true;
             }
         }
@@ -350,11 +382,11 @@ public class CoreWatcherService extends Service {
     private String getForegroundPackageName() {
         try {
             UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
-            if (usm == null) return "";
+            if (usm == null) return currentTrackedForegroundPkg;
 
             long now = System.currentTimeMillis();
             UsageEvents events = usm.queryEvents(now - USAGE_LOOKBACK_MS, now);
-            if (events == null) return "";
+            if (events == null) return currentTrackedForegroundPkg;
 
             UsageEvents.Event event = new UsageEvents.Event();
             String latestPkg = "";
@@ -367,13 +399,23 @@ public class CoreWatcherService extends Service {
                     String pkg = event.getPackageName();
                     if (pkg != null && !pkg.isEmpty()) {
                         latestPkg = pkg;
-                        lastKnownForegroundPkg = pkg;
+                    }
+                } else if (type == UsageEvents.Event.ACTIVITY_STOPPED
+                    || type == UsageEvents.Event.MOVE_TO_BACKGROUND) {
+                    String pkg = event.getPackageName();
+                    if (pkg != null && pkg.equals(currentTrackedForegroundPkg)) {
+                        currentTrackedForegroundPkg = "";
                     }
                 }
             }
-            return latestPkg;
+
+            if (!latestPkg.isEmpty()) {
+                currentTrackedForegroundPkg = latestPkg;
+                return latestPkg;
+            }
+            return currentTrackedForegroundPkg;
         } catch (Throwable t) {
-            return "";
+            return currentTrackedForegroundPkg;
         }
     }
 
@@ -386,20 +428,22 @@ public class CoreWatcherService extends Service {
             } catch (Throwable ignored) {}
             patrolThread = null;
         }
-        try {
-            if (isPenaltyActiveInPrefs(this)) {
-                scheduleAlarmResurrection(true);
-                Intent restartServiceIntent = new Intent(getApplicationContext(), CoreWatcherService.class);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    getApplicationContext().startForegroundService(restartServiceIntent);
+        if (!isStopping) {
+            try {
+                if (isPenaltyActiveInPrefs(this)) {
+                    scheduleAlarmResurrection(true);
+                    Intent restartServiceIntent = new Intent(getApplicationContext(), CoreWatcherService.class);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        getApplicationContext().startForegroundService(restartServiceIntent);
+                    } else {
+                        getApplicationContext().startService(restartServiceIntent);
+                    }
                 } else {
-                    getApplicationContext().startService(restartServiceIntent);
+                    cancelAlarmResurrection();
+                    releaseWakeLockSafe();
                 }
-            } else {
-                cancelAlarmResurrection();
-                releaseWakeLockSafe();
-            }
-        } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+        }
         super.onDestroy();
     }
 
@@ -412,11 +456,13 @@ public class CoreWatcherService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel serviceChannel = new NotificationChannel(
                 CHANNEL_ID,
-                "CoreWatcher System Watchdog",
-                NotificationManager.IMPORTANCE_HIGH
+                "Cerbère Watchdog",
+                NotificationManager.IMPORTANCE_LOW
             );
-            serviceChannel.setDescription("Canal de sécurité intransigeant du Système");
+            serviceChannel.setDescription("Surveillance d'arrière-plan du Système");
             serviceChannel.setShowBadge(false);
+            serviceChannel.setSound(null, null);
+            serviceChannel.enableVibration(false);
 
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
