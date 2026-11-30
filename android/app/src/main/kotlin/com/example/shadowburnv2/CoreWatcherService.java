@@ -1,5 +1,3 @@
-// android/app/src/main/kotlin/com/example/shadowburnv2/CoreWatcherService.java
-
 package com.example.shadowburnv2;
 
 import android.app.ActivityOptions;
@@ -31,6 +29,8 @@ public class CoreWatcherService extends Service {
     private static final int RESURRECT_REQUEST_CODE = 9999;
     private static final long PATROL_INTERVAL_MS = 120L;
     private static final long USAGE_LOOKBACK_MS = 3500L;
+    private static final long POST_GRACE_LOOKBACK_MS = 16000L;
+    private static final long POST_GRACE_WINDOW_MS = 2500L;
     private static final long GRACE_DURATION_MS = 15000L;
     private static final long ALARM_MIN_INTERVAL_MS = 55000L;
     private static final long ALARM_DELAY_MS = 60000L;
@@ -44,6 +44,7 @@ public class CoreWatcherService extends Service {
     private long lastBringToFrontMs = 0L;
     private volatile String currentTrackedForegroundPkg = "";
     private volatile boolean loggedGraceSkip = false;
+    private volatile long graceExpiredAtMs = 0L;
 
     public static volatile long emergencyGraceUntil = 0L;
 
@@ -187,6 +188,7 @@ public class CoreWatcherService extends Service {
         if ("ACTION_CLEAR_GRACE".equals(actionVal)) {
             emergencyGraceUntil = 0L;
             loggedGraceSkip = false;
+            graceExpiredAtMs = 0L;
             if (!penaltyActive) {
                 stopWatcherCompletely();
                 return START_NOT_STICKY;
@@ -198,6 +200,7 @@ public class CoreWatcherService extends Service {
         if ("ACTION_EMERGENCY_GRACE".equals(actionVal)) {
             emergencyGraceUntil = System.currentTimeMillis() + GRACE_DURATION_MS;
             loggedGraceSkip = false;
+            graceExpiredAtMs = 0L;
             if (!penaltyActive) {
                 stopWatcherCompletely();
                 return START_NOT_STICKY;
@@ -225,6 +228,7 @@ public class CoreWatcherService extends Service {
         emergencyGraceUntil = 0L;
         currentTrackedForegroundPkg = "";
         loggedGraceSkip = false;
+        graceExpiredAtMs = 0L;
         if (patrolThread != null) {
             try {
                 patrolThread.interrupt();
@@ -398,10 +402,16 @@ public class CoreWatcherService extends Service {
                         continue;
                     } else if (loggedGraceSkip) {
                         loggedGraceSkip = false;
+                        graceExpiredAtMs = nowMs;
+                        currentTrackedForegroundPkg = "";
                         Log.d(TAG, "Grace expired, resuming enforcement");
                     }
 
-                    String currentPkg = getForegroundPackageName();
+                    long lookback = (graceExpiredAtMs > 0L && (nowMs - graceExpiredAtMs) <= POST_GRACE_WINDOW_MS)
+                        ? POST_GRACE_LOOKBACK_MS
+                        : USAGE_LOOKBACK_MS;
+
+                    String currentPkg = getForegroundPackageName(lookback);
                     if (currentPkg.isEmpty()) {
                         continue;
                     }
@@ -435,13 +445,13 @@ public class CoreWatcherService extends Service {
         return false;
     }
 
-    private String getForegroundPackageName() {
+    private String getForegroundPackageName(long lookbackMs) {
         try {
             UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
             if (usm == null) return currentTrackedForegroundPkg;
 
             long now = System.currentTimeMillis();
-            UsageEvents events = usm.queryEvents(now - USAGE_LOOKBACK_MS, now);
+            UsageEvents events = usm.queryEvents(now - lookbackMs, now);
             if (events == null) return currentTrackedForegroundPkg;
 
             UsageEvents.Event event = new UsageEvents.Event();
