@@ -1,3 +1,5 @@
+// android/app/src/main/kotlin/com/example/shadowburnv2/CoreWatcherService.java
+
 package com.example.shadowburnv2;
 
 import android.app.ActivityOptions;
@@ -29,6 +31,8 @@ public class CoreWatcherService extends Service {
     private static final int RESURRECT_REQUEST_CODE = 9999;
     private static final long PATROL_INTERVAL_MS = 120L;
     private static final long USAGE_LOOKBACK_MS = 3500L;
+    private static final long BOOT_CATCHUP_LOOKBACK_MS = 30000L;
+    private static final long BOOT_CATCHUP_WINDOW_MS = 5000L;
     private static final long POST_GRACE_LOOKBACK_MS = 16000L;
     private static final long POST_GRACE_WINDOW_MS = 2500L;
     private static final long GRACE_DURATION_MS = 15000L;
@@ -45,6 +49,7 @@ public class CoreWatcherService extends Service {
     private volatile String currentTrackedForegroundPkg = "";
     private volatile boolean loggedGraceSkip = false;
     private volatile long graceExpiredAtMs = 0L;
+    private volatile long watchdogStartedAtMs = 0L;
 
     public static volatile long emergencyGraceUntil = 0L;
 
@@ -229,6 +234,7 @@ public class CoreWatcherService extends Service {
         currentTrackedForegroundPkg = "";
         loggedGraceSkip = false;
         graceExpiredAtMs = 0L;
+        watchdogStartedAtMs = 0L;
         if (patrolThread != null) {
             try {
                 patrolThread.interrupt();
@@ -378,15 +384,21 @@ public class CoreWatcherService extends Service {
             return;
         }
         isRunning = true;
+        watchdogStartedAtMs = System.currentTimeMillis();
+        currentTrackedForegroundPkg = "";
 
         final String homeLauncherPkg = getHomeLauncherPackageName();
         final String selfPkg = getPackageName();
         Log.d(TAG, "Watchdog started launcher=" + homeLauncherPkg + " self=" + selfPkg);
 
         patrolThread = new Thread(() -> {
+            boolean firstPass = true;
             while (isRunning && !isStopping) {
                 try {
-                    Thread.sleep(PATROL_INTERVAL_MS);
+                    if (!firstPass) {
+                        Thread.sleep(PATROL_INTERVAL_MS);
+                    }
+                    firstPass = false;
 
                     if (isStopping || !isPenaltyActiveInPrefs(CoreWatcherService.this)) {
                         stopWatcherCompletely();
@@ -407,9 +419,12 @@ public class CoreWatcherService extends Service {
                         Log.d(TAG, "Grace expired, resuming enforcement");
                     }
 
-                    long lookback = (graceExpiredAtMs > 0L && (nowMs - graceExpiredAtMs) <= POST_GRACE_WINDOW_MS)
-                        ? POST_GRACE_LOOKBACK_MS
-                        : USAGE_LOOKBACK_MS;
+                    long lookback = USAGE_LOOKBACK_MS;
+                    if (watchdogStartedAtMs > 0L && (nowMs - watchdogStartedAtMs) <= BOOT_CATCHUP_WINDOW_MS) {
+                        lookback = BOOT_CATCHUP_LOOKBACK_MS;
+                    } else if (graceExpiredAtMs > 0L && (nowMs - graceExpiredAtMs) <= POST_GRACE_WINDOW_MS) {
+                        lookback = POST_GRACE_LOOKBACK_MS;
+                    }
 
                     String currentPkg = getForegroundPackageName(lookback);
                     if (currentPkg.isEmpty()) {
