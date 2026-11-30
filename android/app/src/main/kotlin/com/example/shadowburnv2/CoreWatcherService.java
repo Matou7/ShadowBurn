@@ -10,6 +10,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.app.usage.UsageEvents;
+import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
@@ -31,8 +32,8 @@ public class CoreWatcherService extends Service {
     private static final int RESURRECT_REQUEST_CODE = 9999;
     private static final long PATROL_INTERVAL_MS = 120L;
     private static final long USAGE_LOOKBACK_MS = 3500L;
-    private static final long BOOT_CATCHUP_LOOKBACK_MS = 30000L;
-    private static final long BOOT_CATCHUP_WINDOW_MS = 5000L;
+    private static final long BOOT_CATCHUP_LOOKBACK_MS = 120000L;
+    private static final long BOOT_CATCHUP_WINDOW_MS = 15000L;
     private static final long POST_GRACE_LOOKBACK_MS = 16000L;
     private static final long POST_GRACE_WINDOW_MS = 2500L;
     private static final long GRACE_DURATION_MS = 15000L;
@@ -419,14 +420,16 @@ public class CoreWatcherService extends Service {
                         Log.d(TAG, "Grace expired, resuming enforcement");
                     }
 
+                    boolean isBootCatchup = watchdogStartedAtMs > 0L
+                        && (nowMs - watchdogStartedAtMs) <= BOOT_CATCHUP_WINDOW_MS;
                     long lookback = USAGE_LOOKBACK_MS;
-                    if (watchdogStartedAtMs > 0L && (nowMs - watchdogStartedAtMs) <= BOOT_CATCHUP_WINDOW_MS) {
+                    if (isBootCatchup) {
                         lookback = BOOT_CATCHUP_LOOKBACK_MS;
                     } else if (graceExpiredAtMs > 0L && (nowMs - graceExpiredAtMs) <= POST_GRACE_WINDOW_MS) {
                         lookback = POST_GRACE_LOOKBACK_MS;
                     }
 
-                    String currentPkg = getForegroundPackageName(lookback);
+                    String currentPkg = getForegroundPackageName(lookback, isBootCatchup);
                     if (currentPkg.isEmpty()) {
                         continue;
                     }
@@ -460,46 +463,82 @@ public class CoreWatcherService extends Service {
         return false;
     }
 
-    private String getForegroundPackageName(long lookbackMs) {
+    private String findRecentPkgFromUsageStats(UsageStatsManager usm, long startMs, long endMs) {
+        try {
+            List<UsageStats> stats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_BEST,
+                startMs,
+                endMs
+            );
+            if (stats == null || stats.isEmpty()) return "";
+
+            String bestPkg = "";
+            long bestTime = 0L;
+            for (UsageStats us : stats) {
+                if (us == null) continue;
+                String pkg = us.getPackageName();
+                long lastUsed = us.getLastTimeUsed();
+                if (pkg != null && !pkg.isEmpty() && lastUsed > bestTime) {
+                    bestTime = lastUsed;
+                    bestPkg = pkg;
+                }
+            }
+            return bestPkg;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String getForegroundPackageName(long lookbackMs, boolean allowBootFallback) {
         try {
             UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
             if (usm == null) return currentTrackedForegroundPkg;
 
             long now = System.currentTimeMillis();
             UsageEvents events = usm.queryEvents(now - lookbackMs, now);
-            if (events == null) return currentTrackedForegroundPkg;
+            if (events != null) {
+                UsageEvents.Event event = new UsageEvents.Event();
+                String latestPkg = "";
+                long latestTs = 0L;
 
-            UsageEvents.Event event = new UsageEvents.Event();
-            String latestPkg = "";
-            long latestTs = 0L;
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(event);
+                    int type = event.getEventType();
+                    long ts = event.getTimeStamp();
+                    if (type == UsageEvents.Event.ACTIVITY_RESUMED
+                        || type == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                        String pkg = event.getPackageName();
+                        if (pkg != null && !pkg.isEmpty() && ts >= latestTs) {
+                            latestTs = ts;
+                            latestPkg = pkg;
+                        }
+                    } else if (type == UsageEvents.Event.ACTIVITY_STOPPED
+                        || type == UsageEvents.Event.MOVE_TO_BACKGROUND) {
+                        String pkg = event.getPackageName();
+                        if (pkg != null && pkg.equals(currentTrackedForegroundPkg) && ts >= latestTs) {
+                            currentTrackedForegroundPkg = "";
+                        }
+                    }
+                }
 
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event);
-                int type = event.getEventType();
-                long ts = event.getTimeStamp();
-                if (type == UsageEvents.Event.ACTIVITY_RESUMED
-                    || type == UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                    String pkg = event.getPackageName();
-                    if (pkg != null && !pkg.isEmpty() && ts >= latestTs) {
-                        latestTs = ts;
-                        latestPkg = pkg;
+                if (!latestPkg.isEmpty()) {
+                    if (!latestPkg.equals(currentTrackedForegroundPkg)) {
+                        Log.d(TAG, "Foreground event pkg=" + latestPkg);
                     }
-                } else if (type == UsageEvents.Event.ACTIVITY_STOPPED
-                    || type == UsageEvents.Event.MOVE_TO_BACKGROUND) {
-                    String pkg = event.getPackageName();
-                    if (pkg != null && pkg.equals(currentTrackedForegroundPkg) && ts >= latestTs) {
-                        currentTrackedForegroundPkg = "";
-                    }
+                    currentTrackedForegroundPkg = latestPkg;
+                    return latestPkg;
                 }
             }
 
-            if (!latestPkg.isEmpty()) {
-                if (!latestPkg.equals(currentTrackedForegroundPkg)) {
-                    Log.d(TAG, "Foreground event pkg=" + latestPkg);
+            if (allowBootFallback && currentTrackedForegroundPkg.isEmpty()) {
+                String fallbackPkg = findRecentPkgFromUsageStats(usm, now - lookbackMs, now);
+                if (!fallbackPkg.isEmpty()) {
+                    Log.d(TAG, "Boot fallback pkg=" + fallbackPkg);
+                    currentTrackedForegroundPkg = fallbackPkg;
+                    return fallbackPkg;
                 }
-                currentTrackedForegroundPkg = latestPkg;
-                return latestPkg;
             }
+
             return currentTrackedForegroundPkg;
         } catch (Throwable t) {
             return currentTrackedForegroundPkg;
