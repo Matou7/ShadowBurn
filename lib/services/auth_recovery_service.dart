@@ -41,6 +41,15 @@ class AuthRecoveryService {
     return normalized.length == 4 ? normalized : '';
   }
 
+  static String _formatGoogleSignInError(Object error) {
+    final String raw = error.toString();
+    if (raw.contains('sign_in_failed') &&
+        (raw.contains(': 10:') || raw.contains('10,'))) {
+      return "Erreur config Google Sign-In (code 10) : ajoutez le SHA-1 / SHA-256 de la clé de signature dans Firebase et mettez à jour google-services.json.";
+    }
+    return "Erreur lors de la connexion Google : $raw";
+  }
+
   static Future<({String? token, String? email, String? error})>
       signInAndGetGoogleToken({bool forceAccountPicker = true}) async {
     try {
@@ -49,6 +58,9 @@ class AuthRecoveryService {
       if (forceAccountPicker) {
         try {
           await signIn.signOut();
+        } catch (_) {}
+        try {
+          await signIn.disconnect();
         } catch (_) {}
         try {
           await FirebaseAuth.instance.signOut();
@@ -88,7 +100,8 @@ class AuthRecoveryService {
         return (
           token: null,
           email: account.email,
-          error: "Impossible d'obtenir le token du compte Google.",
+          error:
+              "Impossible d'obtenir le token Google (vérifiez la configuration OAuth / SHA-1 dans Firebase).",
         );
       }
 
@@ -102,7 +115,7 @@ class AuthRecoveryService {
       return (
         token: null,
         email: null,
-        error: "Erreur lors de la connexion Google : $e",
+        error: _formatGoogleSignInError(e),
       );
     }
   }
