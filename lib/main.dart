@@ -135,9 +135,10 @@ void main() async {
   final prefs = await SharedPreferences.getInstance();
   final bool introAlreadyDone = prefs.getBool('has_completed_intro') ?? false;
 
-  final Map<String, dynamic>? godSave = await SandboxManager.loadSandbox();
+  final Map<String, dynamic>? godSave =
+      kDebugMode ? await SandboxManager.loadSandbox() : null;
   final bool isPersistentGod =
-      godSave != null && godSave['godModePersistPenalty'] == true;
+      kDebugMode && godSave != null && godSave['godModePersistPenalty'] == true;
 
   bool startsInPenalty = false;
   int initialSquatsDone = 0;
@@ -152,7 +153,10 @@ void main() async {
     initialSquatsDone = (godSave['penaltySquats'] as num?)?.toInt() ?? 0;
     initialSquatsGoal = (godSave['penaltyGoal'] as num?)?.toInt() ?? 100;
   } else {
-    await SandboxManager.exitSandbox(keepChanges: false);
+    SandboxManager.isSandboxActive = false;
+    SandboxManager.persistPenalty = false;
+    StorageService.blockAllRealSaves = false;
+    await SandboxManager.deleteSandboxFile();
 
     final LoadedSave? realSave = await StorageService.load();
     final Map<String, dynamic>? realData = realSave?.data;

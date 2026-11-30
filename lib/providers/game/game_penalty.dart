@@ -7,7 +7,8 @@ mixin _PenaltyLogic on _GameBase {
   Future<void> _penaltyOpChain = Future<void>.value();
 
   Future<void> _enqueuePenaltyOp(Future<void> Function() action) {
-    _penaltyOpChain = _penaltyOpChain.then((_) => action()).catchError((Object e) {
+    _penaltyOpChain =
+        _penaltyOpChain.then((_) => action()).catchError((Object e) {
       dlog("Erreur opération pénalité : $e");
     });
     return _penaltyOpChain;
