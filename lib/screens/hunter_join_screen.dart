@@ -92,7 +92,7 @@ class _HunterJoinScreenState extends State<HunterJoinScreen>
   Timer? _batchFlushTimer;
   bool _isFlushing = false;
 
-  static const int kMaxHuntersPerRoom = 100;
+  static const int kMaxHuntersPerRoom = 10;
   static const int kBatchIntervalSeconds = 14;
   static const int kMaxLogsStored = 10;
   static const int kMiniCooldownSeconds = 2;

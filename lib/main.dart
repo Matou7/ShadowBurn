@@ -523,6 +523,8 @@ class _ShadowBurnAppState extends State<ShadowBurnApp>
                 builder: (_) => RaidAdminPanelScreen(
                   roomId: resolvedRoom,
                   adminKey: cleanKey.isNotEmpty ? cleanKey : 'LAN',
+                  mode: 'lan',
+                  wsUrl: decodedWs,
                 ),
               ),
             );
