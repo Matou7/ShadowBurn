@@ -4,21 +4,6 @@ part of '../game_provider.dart';
 mixin _DungeonLogic on _GameBase {
   Timer? _threatTimer;
 
-  void setUrgentQuestProvider(UrgentQuestProvider p) {
-    if (_urgent == p) return;
-    _urgent = p;
-    p.onTimeExpired = () => fleeUrgentQuest(isTimeout: true);
-    p.onChanged = _requestSave;
-    final pending = _pendingUrgentJson;
-    if (pending != null) {
-      _pendingUrgentJson = null;
-      Future.microtask(() {
-        p.restore(pending);
-        p.checkExpired();
-      });
-    }
-  }
-
   void fleeUrgentQuest({bool isTimeout = false}) {
     final u = _urgent;
     if (u != null && u.isActive) {
@@ -42,7 +27,6 @@ mixin _DungeonLogic on _GameBase {
     }
   }
 
-  /// ⚡ Lance un Donjon de Test neutre (0 XP de gain ou de perte) pour vérifier Cerberus & le verrou
   void startTestDungeon() {
     if (_activeDungeon != null) return;
     _isActiveDungeonRed = false;
@@ -155,7 +139,6 @@ mixin _DungeonLogic on _GameBase {
     final bool isTest = _activeDungeon!.id.startsWith('test_');
 
     if (isTest) {
-      // ⚡ Mode Test : Aucun XP gagné ou perdu, simple validation du verrouillage et synchronisation
       _dungeonResult = {
         'status': victory
             ? 'DONJON DE TEST RÉUSSI\n(Aucun impact XP)'
@@ -264,7 +247,7 @@ mixin _DungeonLogic on _GameBase {
 
     final String timeLabel = _sandbox ? "10 secondes" : "2 heures";
     final String title =
-        isRed ? "👹 DONJON ROUGE ($_rank)" : "☠️ DONJON RANG $_rank";
+        isRed ? "DONJON ROUGE ($_rank)" : "DONJON RANG $_rank";
     final String body = isRed
         ? "PORTAIL APPARU ! $timeLabel avant l'aspiration automatique."
         : "Un donjon est apparu dans vos menaces ($timeLabel).";
