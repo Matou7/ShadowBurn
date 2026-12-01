@@ -50,15 +50,24 @@ class GameProvider extends _GameBase
         _XpLogic,
         _LegacyUiCompat {
   static const String _kPersistentHardwareIdPref = 'shadow_persistent_hw_id_v1';
+  static const String _kLastKnownLicenseKeyPref =
+      'shadow_last_known_license_key_v1';
 
   String _persistedLicenseKey = '';
+  String _lastKnownLicenseKey = '';
   String _awakeningDate = '';
   String? _pairedAdminRoom;
   String? _pairedAdminKey;
   Future<void>? _licenseInitFuture;
   bool _hasPurgedRaidsThisSession = false;
 
+  StreamSubscription<DocumentSnapshot>? _licenseDocSub;
+  String _watchedLicenseKey = '';
+
   String get licenseKey => _persistedLicenseKey;
+  String get monitoredLicenseKey => _persistedLicenseKey.isNotEmpty
+      ? _persistedLicenseKey
+      : _lastKnownLicenseKey;
   String get awakeningDate =>
       _awakeningDate.isNotEmpty ? _awakeningDate : '--/--/----';
   String? get pairedAdminRoom => _pairedAdminRoom;
@@ -160,36 +169,131 @@ class GameProvider extends _GameBase
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getString('shadow_user_license_key');
+      final lastKnown = prefs.getString(_kLastKnownLicenseKeyPref);
+      if (lastKnown != null && lastKnown.trim().isNotEmpty) {
+        _lastKnownLicenseKey = lastKnown.trim().toUpperCase();
+      }
       if (saved != null && saved.trim().isNotEmpty) {
         final cleanKey = saved.trim().toUpperCase();
         _persistedLicenseKey = cleanKey;
+        _lastKnownLicenseKey = cleanKey;
         _isPro = true;
         notifyListeners();
       }
     } catch (_) {}
   }
 
-  Future<void> revokeProStatusLocally() async {
+  Future<void> revokeProStatusLocally({bool clearKnownKey = false}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('shadow_user_license_key');
+      if (clearKnownKey) {
+        await prefs.remove(_kLastKnownLicenseKeyPref);
+        _lastKnownLicenseKey = '';
+      } else if (_persistedLicenseKey.isNotEmpty) {
+        _lastKnownLicenseKey = _persistedLicenseKey;
+        await prefs.setString(_kLastKnownLicenseKeyPref, _lastKnownLicenseKey);
+      }
+      final bool wasPro = _isPro || _persistedLicenseKey.isNotEmpty;
       _persistedLicenseKey = '';
       _isPro = false;
-      notifyListeners();
-      debugPrint(
-          "[MONARCH SYSTEM] Rétrogradation vers le plan Free : Licence invalide ou révoquée.");
+      if (wasPro) {
+        notifyListeners();
+        debugPrint(
+            "[MONARCH SYSTEM] Rétrogradation vers le plan Free : Licence invalide ou révoquée.");
+      }
     } catch (_) {}
   }
 
-  Future<void> saveLicenseLocally(String key) async {
+  Future<void> saveLicenseLocally(String key, {bool startWatch = true}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final clean = key.trim().toUpperCase();
+      if (clean.isEmpty) return;
       await prefs.setString('shadow_user_license_key', clean);
+      await prefs.setString(_kLastKnownLicenseKeyPref, clean);
+      final bool changed = !_isPro || _persistedLicenseKey != clean;
       _persistedLicenseKey = clean;
+      _lastKnownLicenseKey = clean;
       _isPro = true;
-      notifyListeners();
+      if (changed) {
+        notifyListeners();
+      }
+      if (startWatch) {
+        unawaited(startLicenseRealtimeWatch());
+      }
     } catch (_) {}
+  }
+
+  Future<void> applyRemoteLicenseSnapshot(
+    DocumentSnapshot doc,
+    String currentHwId, {
+    String fallbackKey = '',
+  }) async {
+    final Object? rawData = doc.data();
+    if (!doc.exists || rawData == null || rawData is! Map) {
+      await revokeProStatusLocally(clearKnownKey: true);
+      return;
+    }
+
+    final Map<String, dynamic> data = Map<String, dynamic>.from(rawData);
+    if (data['revoked'] == true || data['active'] == false) {
+      await revokeProStatusLocally(clearKnownKey: false);
+      return;
+    }
+
+    final String serverHwId = (data['hardware_id'] ?? '').toString().trim();
+    final String serverUsedBy = (data['used_by'] ?? '').toString().trim();
+
+    if (currentHwId.trim().isNotEmpty &&
+        currentHwId != 'UNKNOWN_HARDWARE_ID') {
+      if (serverHwId.isNotEmpty && serverHwId != currentHwId) {
+        await revokeProStatusLocally(clearKnownKey: false);
+        return;
+      }
+      if (serverUsedBy.isNotEmpty && serverUsedBy != currentHwId) {
+        await revokeProStatusLocally(clearKnownKey: false);
+        return;
+      }
+    }
+
+    final String resolvedKey =
+        (data['key']?.toString().trim().isNotEmpty == true)
+            ? data['key'].toString().trim().toUpperCase()
+            : (doc.id.trim().isNotEmpty
+                ? doc.id.trim().toUpperCase()
+                : fallbackKey.trim().toUpperCase());
+
+    if (resolvedKey.isNotEmpty) {
+      await saveLicenseLocally(resolvedKey, startWatch: false);
+    }
+  }
+
+  Future<void> startLicenseRealtimeWatch() async {
+    final String hwId = await getUniqueHardwareIdForCheckout();
+    final String keyToWatch = monitoredLicenseKey.trim().toUpperCase();
+
+    if (keyToWatch.isEmpty) return;
+    if (_licenseDocSub != null && _watchedLicenseKey == keyToWatch) return;
+
+    await _licenseDocSub?.cancel();
+    _watchedLicenseKey = keyToWatch;
+    _licenseDocSub = FirebaseFirestore.instance
+        .collection('pro_licenses')
+        .doc(keyToWatch)
+        .snapshots()
+        .listen(
+      (docSnap) {
+        unawaited(applyRemoteLicenseSnapshot(
+          docSnap,
+          hwId,
+          fallbackKey: keyToWatch,
+        ));
+      },
+      onError: (Object e) {
+        debugPrint("[LICENSE REALTIME DOC] $e");
+      },
+    );
   }
 
   String _generateRandomInstallToken(String prefix) {
@@ -304,10 +408,11 @@ class GameProvider extends _GameBase
       if (!bindOnServer) {
         final snap =
             await targetDocRef.get().timeout(const Duration(seconds: 6));
-        if (!snap.exists || snap.data() == null) {
+        final Object? rawSnap = snap.data();
+        if (!snap.exists || rawSnap == null || rawSnap is! Map) {
           return false;
         }
-        final Map<String, dynamic> data = Map<String, dynamic>.of(snap.data()!);
+        final Map<String, dynamic> data = Map<String, dynamic>.from(rawSnap);
 
         if (data['revoked'] == true || data['active'] == false) {
           return false;
@@ -326,12 +431,12 @@ class GameProvider extends _GameBase
 
       await FirebaseFirestore.instance.runTransaction((transaction) async {
         final snapshot = await transaction.get(targetDocRef);
-        if (!snapshot.exists || snapshot.data() == null) {
+        final Object? rawSnap = snapshot.data();
+        if (!snapshot.exists || rawSnap == null || rawSnap is! Map) {
           throw StateError('Licence introuvable.');
         }
 
-        final Map<String, dynamic> data =
-            Map<String, dynamic>.of(snapshot.data()!);
+        final Map<String, dynamic> data = Map<String, dynamic>.from(rawSnap);
 
         if (data['revoked'] == true || data['active'] == false) {
           throw StateError('Licence révoquée ou inactive.');
@@ -385,7 +490,7 @@ class GameProvider extends _GameBase
     if (cleanKey.isEmpty || cleanKey.length < 4) return false;
 
     if (cleanKey == "FREE" || cleanKey == "RESET-PRO") {
-      await revokeProStatusLocally();
+      await revokeProStatusLocally(clearKnownKey: true);
       return false;
     }
 
@@ -688,6 +793,7 @@ class GameProvider extends _GameBase
 
   @override
   void dispose() {
+    _licenseDocSub?.cancel();
     _clockTimer?.cancel();
     _dungeonTimer?.cancel();
     _saveTimer?.cancel();

@@ -26,6 +26,9 @@ class AuthRecoveryService {
   static const String _restoreRenderUrl =
       "https://shadowburn-webhook.onrender.com/api/restore-pro-google";
 
+  static const String _googleWebClientId =
+      "1045603092576-klojvprpfmnoikv1aiikauiccfms7m19.apps.googleusercontent.com";
+
   static String normalizeDigits4(String raw) {
     final digitsOnly = raw.replaceAll(RegExp(r'[^0-9]'), '');
     if (digitsOnly.length >= 4) {
@@ -45,7 +48,7 @@ class AuthRecoveryService {
     final String raw = error.toString();
     if (raw.contains('sign_in_failed') &&
         (raw.contains(': 10:') || raw.contains('10,'))) {
-      return "Erreur config Google Sign-In (code 10) : ajoutez le SHA-1 / SHA-256 de la clé de signature dans Firebase et mettez à jour google-services.json.";
+      return "Erreur config Google Sign-In (code 10) : vérifiez le SHA-1, le plugin google-services et google-services.json.";
     }
     return "Erreur lors de la connexion Google : $raw";
   }
@@ -53,7 +56,10 @@ class AuthRecoveryService {
   static Future<({String? token, String? email, String? error})>
       signInAndGetGoogleToken({bool forceAccountPicker = true}) async {
     try {
-      final GoogleSignIn signIn = GoogleSignIn(scopes: ['email', 'profile']);
+      final GoogleSignIn signIn = GoogleSignIn(
+        serverClientId: _googleWebClientId,
+        scopes: ['email', 'profile'],
+      );
 
       if (forceAccountPicker) {
         try {
@@ -76,7 +82,8 @@ class AuthRecoveryService {
         );
       }
 
-      final GoogleSignInAuthentication googleAuth = await account.authentication;
+      final GoogleSignInAuthentication googleAuth =
+          await account.authentication;
       String? tokenToSend = googleAuth.idToken;
 
       try {

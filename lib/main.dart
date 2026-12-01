@@ -41,7 +41,7 @@ const bool kForceIntroOnBoot = false;
 
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
-const FirebaseOptions _shadowBurnFirebaseOptions = FirebaseOptions(
+const FirebaseOptions _shadowBurnWebFirebaseOptions = FirebaseOptions(
   apiKey: "AIzaSyCEDUjIjkclLQzyqxLnZPmrgGcHhzPEzUI",
   authDomain: "shadowburn-1d8f8.firebaseapp.com",
   projectId: "shadowburn-1d8f8",
@@ -114,7 +114,7 @@ void main() async {
 
     if (!skipFirebaseWeb) {
       try {
-        await Firebase.initializeApp(options: _shadowBurnFirebaseOptions);
+        await Firebase.initializeApp(options: _shadowBurnWebFirebaseOptions);
         unawaited(_ensureSilentFirebaseAuth());
       } catch (e) {
         debugPrint("Erreur initialisation Firebase Web: $e");
@@ -126,7 +126,7 @@ void main() async {
   }
 
   try {
-    await Firebase.initializeApp(options: _shadowBurnFirebaseOptions);
+    await Firebase.initializeApp();
     unawaited(_ensureSilentFirebaseAuth());
   } catch (e) {
     debugPrint("Erreur initialisation Firebase Android: $e");

@@ -5,8 +5,11 @@ part of '../game_provider.dart';
 mixin _LifecycleLogic on _GameBase {
   Future<void> verifyLicenseRemotely() async {
     final gp = this as GameProvider;
-    final String key = gp.licenseKey;
-    if (key.isEmpty) return;
+    final String key = gp.monitoredLicenseKey;
+    if (key.isEmpty) {
+      await gp.startLicenseRealtimeWatch();
+      return;
+    }
 
     try {
       final String currentHwId = await gp.getUniqueHardwareIdForCheckout();
@@ -16,37 +19,11 @@ mixin _LifecycleLogic on _GameBase {
           .get()
           .timeout(const Duration(seconds: 5));
 
-      if (!doc.exists || doc.data() == null) {
-        await gp.revokeProStatusLocally();
-        return;
-      }
-
-      final data = doc.data()!;
-      if (data['revoked'] == true || data['active'] == false) {
-        await gp.revokeProStatusLocally();
-        return;
-      }
-
-      final String serverHwId = (data['hardware_id'] ?? '').toString().trim();
-      final String serverUsedBy = (data['used_by'] ?? '').toString().trim();
-
-      if (currentHwId.trim().isNotEmpty &&
-          currentHwId != 'UNKNOWN_HARDWARE_ID') {
-        if (serverHwId.isNotEmpty && serverHwId != currentHwId) {
-          await gp.revokeProStatusLocally();
-          return;
-        }
-        if (serverUsedBy.isNotEmpty && serverUsedBy != currentHwId) {
-          await gp.revokeProStatusLocally();
-          return;
-        }
-      }
-
-      _isPro = true;
-      _notify();
+      await gp.applyRemoteLicenseSnapshot(doc, currentHwId, fallbackKey: key);
+      await gp.startLicenseRealtimeWatch();
     } on FirebaseException catch (e) {
       if (e.code == 'permission-denied' || e.code == 'not-found') {
-        await gp.revokeProStatusLocally();
+        await gp.revokeProStatusLocally(clearKnownKey: true);
       } else {
         debugPrint("[LICENSE REMOTE VERIFY] Mode hors-ligne : ${e.code}");
       }

@@ -187,7 +187,12 @@ mixin _SaveLogic on _GameBase {
     };
     asMap(j['keys']).forEach((k, v) => _inventoryKeys[k] = max(0, asInt(v)));
 
-    _isPro = asBool(j['isPro']);
+    final gp = this as GameProvider;
+    if (gp.licenseKey.isNotEmpty) {
+      _isPro = true;
+    } else if (gp.monitoredLicenseKey.isEmpty) {
+      _isPro = asBool(j['isPro']);
+    }
 
     _unlockedTitles = asList(j['unlockedTitles']).whereType<String>().toList();
     if (!_unlockedTitles.contains(Titles.defaultTitle)) {
