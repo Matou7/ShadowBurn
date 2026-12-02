@@ -212,7 +212,7 @@ class _StatsQuestsScreenState extends State<StatsQuestsScreen> {
                     borderRadius: BorderRadius.circular(4)),
               ),
               icon: const Icon(Icons.payment, size: 16),
-              label: const Text("COMMANDER LE PASS PRO (14,99 €)",
+              label: const Text("COMMANDER MAINTENANT",
                   style: TextStyle(fontFamily: 'monospace', fontSize: 11)),
               onPressed: () {
                 Navigator.pop(context);
